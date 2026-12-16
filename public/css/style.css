@@ -306,9 +306,6 @@ body.touch #updateBar { top: calc(60px + var(--safe-t)); font-size: 12px; }
 #menu { background: linear-gradient(90deg, rgba(5,8,12,.94) 0%, rgba(5,8,12,.72) 38%, rgba(5,8,12,.05) 70%, rgba(5,8,12,.25) 100%); }
 #menu::before { content: ''; position: absolute; inset: 0; pointer-events: none;
   background: radial-gradient(ellipse at 78% 60%, rgba(240,166,64,.10), transparent 55%), linear-gradient(0deg, rgba(5,8,12,.75), transparent 30%); }
-#menu::after { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; pointer-events: none;
-  background: linear-gradient(90deg, transparent, var(--acc), transparent); animation: scan 4s linear infinite; opacity: .6; }
-@keyframes scan { 0% { transform: translateY(0); opacity: 0; } 10% { opacity: .6; } 100% { transform: translateY(100vh); opacity: 0; } }
 .menu-shell { position: relative; z-index: 1; }
 .brand .logo { position: relative; animation: logoIn .9s cubic-bezier(.2,.9,.3,1.2) both; }
 .brand .logo .b2 { text-shadow: 0 0 18px rgba(240,166,64,.55), 0 0 42px rgba(240,166,64,.25); animation: glow 2.6s ease-in-out infinite alternate; }

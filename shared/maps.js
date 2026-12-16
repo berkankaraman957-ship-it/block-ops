@@ -73,6 +73,9 @@
       box(49, 1, 47, 50, 1, 48, B.CRATE);
       box(56, 1, 40, 59, 1, 40, B.SAND);
       box(47, 1, 50, 48, 1, 51, B.CRATE);
+      // v3.2 balance: defenders get solid cover at the back of both sites (T won ~76% of rounds)
+      box(10, 1, 50, 12, 2, 51, B.CRATE); box(5, 1, 46, 6, 2, 47, B.CRATE);
+      box(52, 1, 50, 54, 2, 51, B.CRATE); box(58, 1, 46, 59, 2, 47, B.CRATE);
       box(7, 1, 19, 8, 1, 20, B.CRATE); box(8, 1, 33, 9, 2, 34, B.CRATE);
       box(34, 1, 17, 35, 2, 18, B.CRATE); box(33, 1, 28, 34, 1, 29, B.CRATE);
       box(52, 1, 22, 53, 1, 23, B.CRATE); box(54, 1, 34, 55, 2, 35, B.CRATE);
@@ -209,6 +212,12 @@
       box(55, 1, 46, 56, 2, 47, B.CRATE);
       box(50, 1, 49, 51, 2, 49, B.STONE);
       tree(box, 59, 51, 5);
+      // v3.2 balance: attackers get cover on the approach to both sites (CT won ~71% of rounds)
+      box(8, 1, 37, 10, 2, 38, B.STONE); box(15, 1, 38, 16, 2, 39, B.CRATE);
+      box(48, 1, 37, 50, 2, 38, B.STONE); box(55, 1, 38, 56, 2, 39, B.CRATE);
+      // post-plant cover inside the sites (CT retakes won most rounds by defusing)
+      box(7, 1, 46, 8, 3, 47, B.STONE); box(13, 1, 43, 14, 2, 43, B.STONE);
+      box(49, 1, 45, 50, 3, 46, B.STONE); box(53, 1, 43, 54, 2, 43, B.STONE);
       // lanterns + windows
       for (const [x, y, z] of [[9, 4, 17], [53, 4, 21], [31, 4, 46], [32, 4, 54], [30, 4, 17], [33, 4, 45]]) box(x, y, z, x, y, z, B.LAMP);
       box(24, 2, 48, 24, 3, 48, B.WINDOW); box(40, 2, 48, 40, 3, 48, B.WINDOW);

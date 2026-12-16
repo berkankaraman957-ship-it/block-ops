@@ -32,12 +32,14 @@ if (isTouch) document.body.classList.add('touch');
 // GRAPHICS TIERS + DEVICE DETECTION
 // ---------------------------------------------------------------------------
 const TIERS = {
-  low: { label: 'Düşük', ratio: 0.75, msaa: false, particles: 150, smoke: 34, clouds: false, lights: false, fog: 0.75, sat: 1.06 },
+  low: { label: 'Düşük', ratio: 0.75, msaa: false, particles: 150, smoke: 34, clouds: false, lights: 2, fog: 0.75, sat: 1.06 },
   medium: { label: 'Orta', ratio: 1.0, msaa: !isTouch, particles: 300, smoke: 50, clouds: true, lights: true, fog: 0.9, sat: 1.1 },
   high: { label: 'Yüksek', ratio: 1.5, msaa: true, particles: 600, smoke: 70, clouds: true, lights: true, fog: 1.0, sat: 1.12 },
   ultra: { label: 'Ultra', ratio: 2.0, msaa: true, particles: 900, smoke: 90, clouds: true, lights: true, fog: 1.25, sat: 1.15 }
 };
 const TIER_ORDER = ['low', 'medium', 'high', 'ultra'];
+/** lowest render scale auto mode may use: never below 0.75 so the picture doesn't turn to pixels */
+function minRatioFor(maxRatio) { return Math.min(maxRatio, Math.max(0.75, maxRatio * 0.8)); }
 function probeGpu() {
   try {
     const c = document.createElement('canvas');
@@ -99,12 +101,13 @@ class Game {
     // graphics tier: chosen by the player, or detected from the device ("auto")
     this.probedGpu = probeGpu();
     this.detectedTier = detectTier(this.probedGpu);
-    if (q === 'auto' && this.settings.autoTier && TIERS[this.settings.autoTier] &&
-        TIER_ORDER.indexOf(this.settings.autoTier) < TIER_ORDER.indexOf(this.detectedTier)) this.tierId = this.settings.autoTier;  // remembered downgrade
-    else this.tierId = TIERS[q] ? q : this.detectedTier;
+    // Auto mode always starts at the detected tier. (Older builds saved every live downgrade
+    // forever, so one stutter could leave a fast PC on "Düşük" for good: forget it.)
+    if (this.settings.autoTier) { this.settings.autoTier = null; saveSettings(this.settings); }
+    this.tierId = TIERS[q] ? q : this.detectedTier;
     const T = this.tier = TIERS[this.tierId];
     this.maxRatio = Math.min(dpr, T.ratio);
-    this.minRatio = q === 'auto' ? Math.max(0.5, this.maxRatio * 0.75) : this.maxRatio;
+    this.minRatio = q === 'auto' ? minRatioFor(this.maxRatio) : this.maxRatio;
     this.renderer = new Renderer(this.canvas, { antialias: T.msaa, pixelRatio: this.maxRatio });
     this.renderer.saturation = T.sat;
     this.lastScaleDown = 0;
@@ -114,7 +117,7 @@ class Game {
     };
     setParticleBudget(this.perf.particles);
     this.renderer.dynamicLights = this.perf.dynamicLights;
-    this.hudAt = 0; this.tagsAt = 0; this.lowFpsTimeTier = 0;
+    this.hudAt = 0; this.tagsAt = 0; this.lowFpsTimeTier = 0; this.highFpsTimeTier = 0; this.badChecks = 0;
     this.frameTimes = []; this.lastScaleCheck = performance.now();
     this.detectGpu();
     this.opaque = new BoxBatch(this.renderer, 2048);
@@ -1112,9 +1115,13 @@ class Game {
   // -------------------------------------------------------------------------
   frame(t) {
     requestAnimationFrame((tt) => this.frame(tt));
-    const dt = Math.min(0.1, Math.max(0.0005, (t - this.last) / 1000));
+    const rawDt = (t - this.last) / 1000;
+    const dt = Math.min(0.1, Math.max(0.0005, rawDt));
     this.last = t;
-    this.fpsAcc += dt; this.fpsFrames++;
+    // a single long frame (tab switch, alt-tab, GC, map load) is not "the PC is slow":
+    // keep it out of the FPS meter that drives the automatic quality settings
+    this.hitch = rawDt > 0.1 || document.hidden;
+    if (!this.hitch) { this.fpsAcc += dt; this.fpsFrames++; }
     if (this.fpsAcc >= 0.5) { this.fps = Math.round(this.fpsFrames / this.fpsAcc); this.fpsAcc = 0; this.fpsFrames = 0; }
     try {
       if (this.inGame) this.updateGame(dt, t); else this.updateMenu(dt);
@@ -1151,17 +1158,26 @@ class Game {
 
   adaptResolution(dt) {
     if (this.minRatio >= this.maxRatio) return;
+    if (this.hitch) return;   // one-off hitches say nothing about sustained GPU load
     this.frameTimes.push(dt);
-    if (this.frameTimes.length > 90) this.frameTimes.shift();
+    if (this.frameTimes.length > 120) this.frameTimes.shift();
     const now = performance.now();
-    // slow, hysteretic changes: no visible "pumping" of sharpness
-    if (now - this.lastScaleCheck < 4000 || this.frameTimes.length < 90) return;
+    // slow, hysteretic changes: every resize reallocates the framebuffer (a hitch of its own),
+    // so only react to load that lasts several seconds
+    if (now - this.lastScaleCheck < 4000 || this.frameTimes.length < 120) return;
     this.lastScaleCheck = now;
     const sorted = this.frameTimes.slice().sort((a, b) => a - b);
     const p80 = sorted[Math.floor(sorted.length * 0.8)] * 1000;
     let r = this.renderer.pixelRatio;
-    if (p80 > 24) { r = Math.max(this.minRatio, r - 0.15); this.lastScaleDown = now; }
-    else if (p80 < 12 && r < this.maxRatio && now - this.lastScaleDown > 15000) r = Math.min(this.maxRatio, r + 0.1);
+    if (p80 > 26) {
+      // two bad checks in a row (8 s) before giving up sharpness
+      if (++this.badChecks >= 2) { r = Math.max(this.minRatio, r - 0.1); this.lastScaleDown = now; this.badChecks = 0; }
+    } else {
+      this.badChecks = 0;
+      // 18 ms = holding ~60 FPS. (The old 12 ms limit is never reached with 60 Hz V-Sync,
+      // so the resolution could drop but never come back.)
+      if (p80 < 18 && r < this.maxRatio && now - this.lastScaleDown > 10000) r = Math.min(this.maxRatio, r + 0.1);
+    }
     if (Math.abs(r - this.renderer.pixelRatio) > 0.01) { this.renderer.setPixelRatio(r); this.frameTimes.length = 0; }
   }
 
@@ -1336,10 +1352,17 @@ class Game {
       $('pickHint').classList.remove('hidden');
     } else if (!this.nearDrop) $('pickHint').classList.add('hidden');
     // auto mode: if the device can't hold 28 FPS, step the tier down live (and remember it)
-    if (this.settings.quality === 'auto' && this.fps && this.fps < 28 && this.tierId !== 'low') {
-      this.lowFpsTimeTier += dt;
-      if (this.lowFpsTimeTier > 12) { this.lowFpsTimeTier = 0; this.stepTierDown(); }
-    } else this.lowFpsTimeTier = 0;
+    // auto mode: step the tier down only after 20 s of really low FPS, and back up after
+    // 45 s of smooth play (never above what the device was detected as)
+    if (this.settings.quality === 'auto' && this.fps && !this.hitch) {
+      if (this.fps < 28 && this.tierId !== 'low') {
+        this.lowFpsTimeTier += dt; this.highFpsTimeTier = 0;
+        if (this.lowFpsTimeTier > 20) { this.lowFpsTimeTier = 0; this.stepTier(-1); }
+      } else if (this.fps >= 55 && TIER_ORDER.indexOf(this.tierId) < TIER_ORDER.indexOf(this.detectedTier)) {
+        this.highFpsTimeTier += dt; this.lowFpsTimeTier = 0;
+        if (this.highFpsTimeTier > 45) { this.highFpsTimeTier = 0; this.stepTier(1); }
+      } else { this.lowFpsTimeTier = 0; this.highFpsTimeTier = 0; }
+    }
     // flash blindness (full white, then fades out over the last 60%)
     const flashLeft = this.flashUntil - now;
     const flash = flashLeft > 0 ? Math.min(1, flashLeft / (this.flashDur * 0.6)) : 0;
@@ -1370,21 +1393,22 @@ class Game {
     }
   }
 
-  stepTierDown() {
-    const i = TIER_ORDER.indexOf(this.tierId);
-    if (i <= 0) return;
-    this.tierId = TIER_ORDER[i - 1];
+  stepTier(dir) {
+    const i = TIER_ORDER.indexOf(this.tierId) + dir;
+    if (i < 0 || i >= TIER_ORDER.length) return;
+    this.tierId = TIER_ORDER[i];
     this.tier = TIERS[this.tierId];
-    this.settings.autoTier = this.tierId; saveSettings(this.settings);
     this.maxRatio = Math.min(window.devicePixelRatio || 1, this.tier.ratio);
-    this.minRatio = Math.max(0.5, this.maxRatio * 0.75);
-    this.renderer.setPixelRatio(this.maxRatio);
+    this.minRatio = minRatioFor(this.maxRatio);
+    if (this.softwareGpu) { this.maxRatio = 0.6; this.minRatio = 0.45; }
+    if (!this.softwareGpu) this.renderer.setPixelRatio(dir < 0 ? this.maxRatio : Math.max(this.minRatio, this.renderer.pixelRatio));
+    this.frameTimes.length = 0; this.badChecks = 0; this.lastScaleDown = performance.now();
     this.perf.particles = this.tier.particles; setParticleBudget(this.tier.particles);
     this.perf.smokeCubes = this.fx.smokeCubes = this.tier.smoke;
     this.perf.clouds = this.tier.clouds;
     this.renderer.dynamicLights = this.tier.lights;
     this.renderer.saturation = this.tier.sat;
-    this.hud.centerMsg(`Grafik otomatik olarak "${this.tier.label}" seviyesine düşürüldü (akıcılık için)`, 4000);
+    if (dir < 0) this.hud.centerMsg(`Grafik otomatik olarak "${this.tier.label}" seviyesine düşürüldü (akıcılık için)`, 4000);
   }
 
   renderVoice() {

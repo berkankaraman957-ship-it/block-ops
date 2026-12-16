@@ -9,6 +9,12 @@ npm start              # http://localhost:3000
 npm test               # 41 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, hesaplar, adil oyun, her haritada tam bot maçı)
 ```
 
+### v3.2.1 — akıcılık düzeltmesi
+- Otomatik grafik artık tek bir takılmada çözünürlüğü düşürmüyor; sekme değiştirme / anlık takılmalar FPS ölçümüne sayılmıyor.
+- Çözünürlük en fazla x0.75'e iner (eskiden x0.5 — "piksel piksel" görüntü) ve FPS düzelince geri yükselir (60 Hz ekranlarda eskiden hiç geri gelmiyordu).
+- Otomatik kalite düşüşü artık kalıcı değil: 45 sn akıcı oyundan sonra cihazın gerçek seviyesine geri çıkar; eski sürümlerden kalan "Düşük" hatırlaması temizlenir.
+- Düşük seviyede namlu ateşi ışıkları kapanmıyor (en yakın 2 ışık kalır).
+
 ### v3.2 — adil oyun ve güvenlik düzeltmeleri
 - **Taraf kilidi:** maç başladıktan sonra karşı takıma geçilemez (devre arasında taraflar zaten değişir). İzleyiciye geçmek mağlubiyeti/rütbe kaybını engellemez; sonuç oyuncunun maçtaki tarafına yazılır.
 - **Bot atma açığı kapatıldı:** botlar sadece ısınmada atılabilir; dereceli maç başladıktan sonra bot eklenemez (rakip botları atıp bedava raunt/XP/coin/rütbe kazanmak engellendi).

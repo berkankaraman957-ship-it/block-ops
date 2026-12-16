@@ -506,7 +506,9 @@ export class Renderer {
     // list: [{x,y,z,i,c:[r,g,b]}] max 4
     this.lights.fill(0);
     this.lightCols.fill(0);
-    this.lightCount = this.dynamicLights === false ? 0 : Math.min(4, list.length);
+    // dynamicLights: false = none, true = up to 4, a number = that many (low tier keeps muzzle flashes)
+    const maxL = this.dynamicLights === false ? 0 : this.dynamicLights === true || this.dynamicLights == null ? 4 : Math.max(0, Math.min(4, this.dynamicLights | 0));
+    this.lightCount = Math.min(maxL, list.length);
     for (let i = 0; i < this.lightCount; i++) {
       const l = list[i];
       this.lights[i * 4] = l.x; this.lights[i * 4 + 1] = l.y; this.lights[i * 4 + 2] = l.z; this.lights[i * 4 + 3] = l.i;

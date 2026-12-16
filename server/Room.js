@@ -104,7 +104,7 @@ class Room {
       inputQueue: [], lastSeq: 0, budget: 0, buttons: 0, useHeld: false, history: [],
       kills: 0, deaths: 0, assists: 0, mvps: 0, roundKills: 0, dmgBy: new Map(), damageDealt: 0, headshots: 0,
       respawnAt: 0, ping: 0, lastAttacker: null, lastAttackTime: 0, blindUntil: 0,
-      acct: null, equip: {}, level: 0, rankId: '', gg: 0, roundsWon: 0, protectUntil: 0, recorded: false, dmLoad: {}, fireAcc: 0
+      acct: null, equip: {}, level: 0, rankId: '', gg: 0, lockedTeam: null, roundsWon: 0, protectUntil: 0, recorded: false, dmLoad: {}, fireAcc: 0
     };
   }
 
@@ -154,10 +154,26 @@ class Room {
     if (p.alive && this.phase !== 'warmup') this.killPlayer(p, null, 'suicide', false);
     p.team = team;
     p.alive = false;
+    if ((team === 'T' || team === 'CT') && !p.lockedTeam && this.matchRunning()) p.lockedTeam = team;
     this.giveDefaults(p);
     if (this.phase === 'warmup' && team !== 'SPEC') { p.money = E.WARMUP_MONEY; this.spawn(p, -1); }
     else if (this.mode.respawn && this.phase === 'live' && team !== 'SPEC') p.respawnAt = this.now() + 500;
     return true;
+  }
+
+  /**
+   * Once a match is running a player stays on their side (until halftime swaps everyone).
+   * Without this a player could jump to the winning team in the last round, or hide in
+   * spectator to dodge a loss / rank penalty.
+   */
+  teamLocked(p, team) {
+    if (p.isBot || !this.matchRunning() || !p.lockedTeam) return false;
+    return (team === 'T' || team === 'CT') && team !== p.lockedTeam;
+  }
+  /** the side a player's result counts for (their locked side even if they went spectator) */
+  resultTeam(p) {
+    if (p.team === 'T' || p.team === 'CT') return p.team;
+    return this.matchRunning() || this.phase === 'gameover' ? p.lockedTeam || null : null;
   }
 
   removePlayer(id) {
@@ -884,6 +900,7 @@ class Room {
     for (const p of this.players.values()) {
       p.kills = p.deaths = p.assists = p.mvps = p.damageDealt = p.headshots = 0;
       p.roundsWon = 0; p.gg = 0; p.recorded = false; p.dmLoad = {};
+      p.lockedTeam = p.team === 'T' || p.team === 'CT' ? p.team : null;
       p.money = this.diff.startMoney;
       p.alive = false;
       this.giveDefaults(p);
@@ -1004,6 +1021,7 @@ class Room {
     if (M.half && total === M.half) {
       for (const p of this.players.values()) {
         if (p.team === 'T') p.team = 'CT'; else if (p.team === 'CT') p.team = 'T';
+        if (p.lockedTeam) p.lockedTeam = p.lockedTeam === 'T' ? 'CT' : 'T';
         p.money = this.diff.startMoney;
         p.alive = false;
         this.giveDefaults(p);
@@ -1035,19 +1053,21 @@ class Room {
       vote: this.voteOpts.map((id) => [id, S.getMap(id).name])
     });
     for (const p of this.players.values()) {
-      if (p.isBot || !p.acct || p.recorded || (p.team !== 'T' && p.team !== 'CT')) continue;
-      this.recordFor(p, winner === 'DRAW' ? 'draw' : winner === p.team ? 'win' : 'loss');
+      const team = this.resultTeam(p);
+      if (p.isBot || !p.acct || p.recorded || !team) continue;
+      this.recordFor(p, winner === 'DRAW' ? 'draw' : winner === team ? 'win' : 'loss');
     }
   }
 
   recordFor(p, result) {
     if (!this.store || p.recorded) return;
     p.recorded = true;
-    const other = p.team === 'T' ? 'CT' : 'T';
+    const team = this.resultTeam(p) || p.team;
+    const other = team === 'T' ? 'CT' : 'T';
     const res = this.store.recordMatch(p.acct, {
       result, mode: this.mode.id, ranked: !!this.mode.ranked, map: this.mapId,
       kills: Math.max(0, p.kills), deaths: p.deaths, assists: p.assists, hs: p.headshots, mvps: p.mvps, dmg: p.damageDealt,
-      roundsWon: p.roundsWon, score: [this.score[p.team] || 0, this.score[other] || 0]
+      roundsWon: p.roundsWon, score: [this.score[team] || 0, this.score[other] || 0]
     });
     if (res && p.socket && result !== 'abandon') p.socket.emit('progress', res);
     if (res) { p.level = res.level; }
@@ -1147,7 +1167,7 @@ class Room {
           this.bomb = { state: 'none' };
           this.nades = []; this.smokes = [];
           this.io.to(this.id).emit('wreset', { map: this.mapId });
-          for (const p of this.players.values()) { p.alive = false; p.respawnAt = 0; p.kills = p.deaths = p.assists = p.mvps = 0; p.gg = 0; p.recorded = false; }
+          for (const p of this.players.values()) { p.alive = false; p.respawnAt = 0; p.kills = p.deaths = p.assists = p.mvps = 0; p.gg = 0; p.recorded = false; p.lockedTeam = null; }
         }
         break;
     }

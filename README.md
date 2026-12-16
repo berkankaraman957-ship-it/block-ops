@@ -6,8 +6,15 @@
 ```
 npm install
 npm start              # http://localhost:3000
-npm test               # 26 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, her haritada tam bot maçı)
+npm test               # 41 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, hesaplar, adil oyun, her haritada tam bot maçı)
 ```
+
+### v3.2 — adil oyun ve güvenlik düzeltmeleri
+- **Taraf kilidi:** maç başladıktan sonra karşı takıma geçilemez (devre arasında taraflar zaten değişir). İzleyiciye geçmek mağlubiyeti/rütbe kaybını engellemez; sonuç oyuncunun maçtaki tarafına yazılır.
+- **Bot atma açığı kapatıldı:** botlar sadece ısınmada atılabilir; dereceli maç başladıktan sonra bot eklenemez (rakip botları atıp bedava raunt/XP/coin/rütbe kazanmak engellendi).
+- **Parti:** yalnızca davet edilen oyuncu partiye katılabilir (davet 5 dk geçerli).
+- **Arkadaş sistemi:** çevrimiçi durumu bildirirken hesap anahtarı doğrulanır; başkasının arkadaş koduyla kimliğine bürünülemez.
+- **Sunucu:** saat senkronu için hız sınırı, aynı anda iki girişte çift hesap oluşma yarışı giderildi, favicon eklendi, site açıklaması güncellendi.
 
 ### v2.3 yenilikleri
 - **Yerdeki silahlar (CS gibi):** ölünce silah düşer, **G** ile at, üstünden geç / **E** ile değiştir; yeni silah alınca eskisi yere düşer.
@@ -46,7 +53,8 @@ Tarayıcıda aç → **HIZLI OYNA**. "Bot Sayısı = 9" ile tek başına tam 5v5
 ### Supabase kurulumu (kalıcı hesaplar)
 1. Supabase → **SQL Editor** → `scripts/supabase.sql` içeriğini yapıştır → **Run**.
 2. Render → servis → **Environment**: `SUPABASE_URL` ve `SUPABASE_SERVICE_KEY` (service_role anahtarı). Anahtarı kimseyle paylaşma, koda yazma.
-3. `/health` çıktısında `"db":"supabase"` görmelisin. Değişkenler yoksa sunucu yerel dosyaya (`data/accounts.json`) yazar.
+3. `/health` çıktısında `"db":"supabase"` ve `"dbOk":true` görmelisin. Değişkenler yoksa ya da anahtar geçersizse sunucu yerel dosyaya (`data/accounts.json`) yazar — **Render ücretsiz planda bu dosya her yeniden başlatmada silinir**, yani hesaplar kaybolur.
+4. Supabase ücretsiz planı bir süre kullanılmayan projeyi **duraklatır**. Hesaplar kaydedilmiyorsa Supabase panelinde projeyi "Restore" et.
 
 ## Proje yapısı
 

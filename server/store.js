@@ -193,6 +193,8 @@ class Store {
     try { p = await this.get(code); }
     catch (e) { console.warn('[store] auth yüklenemedi', e.message); return { ok: false, err: 'db' }; }
     const h = sha(token);
+    // two logins for a brand-new code can race (lobby + game socket): the first one creates it
+    if (!p && this.cache.has(code)) p = this.cache.get(code);
     if (!p) {
       p = newProfile(code, h, name);
       this.cache.set(code, p);

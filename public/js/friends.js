@@ -38,7 +38,7 @@ export class Friends {
       this.socket = window.io(url || undefined, { transports: ['websocket'], reconnection: true, reconnectionDelay: 3000, forceNew: true });
     } catch (e) { return; }
     const s = this.socket;
-    s.on('connect', () => { s.emit('hello', { code: this.code, name: this.myName }); this.refresh(); if (this.g.account) this.g.account.auth(); });
+    s.on('connect', () => { s.emit('hello', { code: this.code, token: this.token, name: this.myName }); this.refresh(); if (this.g.account) this.g.account.auth(); });
     s.on('disconnect', () => { if (this.g.account) this.g.account.onDisconnect(); this.party = null; this.renderParty(); });
     s.on('friends:request', (m) => this.onRequest(m));
     s.on('friends:invite', (m) => this.onInvite(m));
@@ -56,7 +56,7 @@ export class Friends {
     clearInterval(this._poll);
     this._poll = setInterval(() => this.refresh(), 10000);
   }
-  rename() { if (this.socket && this.socket.connected) this.socket.emit('hello', { code: this.code, name: this.myName }); }
+  rename() { if (this.socket && this.socket.connected) this.socket.emit('hello', { code: this.code, token: this.token, name: this.myName }); }
 
   refresh() {
     if (!this.socket || !this.socket.connected || !this.list.length) { this.render(); return; }

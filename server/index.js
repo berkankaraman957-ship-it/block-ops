@@ -125,6 +125,7 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ build: BUILD_ID, version: S.CONFIG.VERSION, time: BUILD_TIME }));
     return;
   }
+  if (url === '/favicon.ico') return sendFile(res, path.join(PUBLIC_DIR, 'icons', 'icon-48.png'), true, req);
   if (url === '/vendor/socket.io.min.js') return sendFile(res, clientBundlePath, true, req);
   if (url.startsWith('/shared/')) {
     const f = safeJoin(SHARED_DIR, url.slice('/shared/'.length));
@@ -208,6 +209,7 @@ const presence = new Map();   // code -> { sid, name, room, since }
 // Parties: a leader + friends who follow the leader into matches automatically
 const parties = new Map();    // partyId -> { id, leader, members: Set<code> }
 const partyOf = new Map();    // code -> partyId
+const partyInvites = new Map(); // partyId -> Map<code, expiresAt>  (only invited codes may join)
 let partyCounter = 1;
 const cleanCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 function presenceOf(code) {
@@ -236,7 +238,7 @@ function leaveParty(code) {
   if (!pt) return;
   pt.members.delete(code);
   sendToCode(code, 'party:update', null);
-  if (pt.members.size <= 1) { for (const c of pt.members) { partyOf.delete(c); sendToCode(c, 'party:update', null); } parties.delete(id); return; }
+  if (pt.members.size <= 1) { for (const c of pt.members) { partyOf.delete(c); sendToCode(c, 'party:update', null); } parties.delete(id); partyInvites.delete(id); return; }
   if (pt.leader === code) pt.leader = [...pt.members][0];
   partyBroadcast(pt);
 }
@@ -349,13 +351,20 @@ io.on('connection', (socket) => {
   socket.on('team', (team) => {
     if (!player || !actionLimit()) return;
     if (team === player.team) return;
+    if (room.teamLocked(player, team)) { socket.emit('msg', { text: 'Maç sürerken karşı takıma geçilemez (devre arasında taraflar zaten değişir)' }); return; }
     if (!room.assignTeam(player, team)) socket.emit('msg', { text: 'Takım dolu' });
   });
   socket.on('addBot', (team) => {
     if (!player || !actionLimit()) return;
+    if (room.mode.ranked && room.matchRunning()) { socket.emit('msg', { text: 'Dereceli maç başladıktan sonra bot eklenemez' }); return; }
     if (!room.addBot(team)) socket.emit('msg', { text: 'Takım dolu, bot eklenemedi' });
   });
-  socket.on('kickBots', () => { if (player && actionLimit()) room.kickBots(); });
+  socket.on('kickBots', () => {
+    if (!player || !actionLimit()) return;
+    // kicking the enemy bots mid-match would hand out free round wins, XP, coins and rank points
+    if (room.matchRunning()) { socket.emit('msg', { text: 'Botlar sadece ısınma sırasında atılabilir' }); return; }
+    room.kickBots();
+  });
   socket.on('chat', (text) => {
     if (!player || !actionLimit()) return;
     const isTeam = text && typeof text === 'object' && text.team;
@@ -367,9 +376,18 @@ io.on('connection', (socket) => {
     else io.to(room.id).emit('chat', msg);
   });
   // ---- presence / friends (lobby socket)
-  socket.on('hello', (data) => {
+  const helloLimit = limiter(10, 60000);
+  socket.on('hello', async (data) => {
     const code = cleanCode(data && data.code);
-    if (code.length < 6) return;
+    if (code.length < 6 || !helloLimit()) return;
+    // Friend codes are public: without the secret token anyone could pose as someone else and
+    // receive their invites / party. A DB outage ('db') must not break friends, so only a
+    // definite mismatch is rejected.
+    const a = await store.auth(code, String((data && data.token) || ''), data && data.name ? cleanName(data.name) : '').catch(() => ({ ok: false, err: 'db' }));
+    if (!a.ok && a.err !== 'db') { socket.emit('party:error', 'Arkadaş sistemi: hesap anahtarı doğrulanamadı'); return; }
+    if (socket.disconnected) return;
+    if (a.ok) acct = code;
+    if (myCode && myCode !== code && presence.get(myCode) && presence.get(myCode).sid === socket.id) { presence.delete(myCode); leaveParty(myCode); }
     myCode = code;
     const prev = presence.get(code);
     presence.set(code, { sid: socket.id, name: cleanName(data.name), room: prev ? prev.room : null, since: Date.now() });
@@ -406,13 +424,19 @@ io.on('connection', (socket) => {
     const pt = parties.get(pid);
     if (pt.members.size >= 5) { socket.emit('party:error', 'Parti dolu (5/5)'); return; }
     const me = presence.get(myCode);
+    if (!partyInvites.has(pid)) partyInvites.set(pid, new Map());
+    partyInvites.get(pid).set(code, Date.now() + 5 * 60 * 1000);
     sendToCode(code, 'party:invite', { party: pid, code: myCode, name: me ? me.name : '' });
   });
   socket.on('party:accept', (pid) => {
     pid = String(pid || '');
     const pt = parties.get(pid);
     if (!myCode || !pt || !actionLimit()) return;
+    const inv = partyInvites.get(pid);
+    const exp = inv && inv.get(myCode);
+    if (!exp || exp < Date.now()) { socket.emit('party:error', 'Davetin süresi dolmuş'); return; }
     if (pt.members.size >= 5) { socket.emit('party:error', 'Parti dolu'); return; }
+    inv.delete(myCode);
     if (partyOf.get(myCode) && partyOf.get(myCode) !== pid) leaveParty(myCode);
     pt.members.add(myCode);
     partyOf.set(myCode, pid);
@@ -437,8 +461,9 @@ io.on('connection', (socket) => {
     for (const s2 of room.teamSockets(player.team, player.id)) s2.emit('talk', { i: player.id, n: player.name, on: !!on });
   });
 
+  const syncLimit = limiter(20, 1000);
   socket.on('tsync', (clientTime, ack) => {
-    if (typeof ack !== 'function') return;
+    if (typeof ack !== 'function' || !syncLimit()) return;
     ack(room ? room.now() : 0, clientTime);
   });
   socket.on('pingrep', (ms) => { if (player && Number.isFinite(ms)) player.ping = Math.round(Math.min(999, Math.max(0, ms))); });

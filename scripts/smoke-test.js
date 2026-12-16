@@ -473,6 +473,39 @@ test('map vote: most-voted map is loaded next; rewards recorded once per match',
   });
 });
 
+test('fair play: no side switching mid-match; spectating does not dodge a loss', () => {
+  const st = tmpStore();
+  return st.auth('FAIR123', TOKEN, 'Ali').then(() => {
+    const r = makeRoom({ store: st });
+    const a = r.addHuman(fakeSocket('a'), 'A'); r.assignTeam(a, 'T'); a.acct = 'FAIR123';
+    const b = r.addHuman(fakeSocket('b'), 'B'); r.assignTeam(b, 'CT');
+    assert.ok(!r.teamLocked(a, 'CT'), 'switching is free during warmup');
+    r.startMatch();
+    assert.ok(r.matchRunning());
+    assert.ok(r.teamLocked(a, 'CT'), 'cannot jump to the other side mid-match');
+    assert.ok(!r.teamLocked(a, 'SPEC') && !r.teamLocked(a, 'T'));
+    r.assignTeam(a, 'SPEC');
+    assert.ok(r.teamLocked(a, 'CT'), 'spectator cannot then join the other side');
+    r.score = { T: 3, CT: 13 };
+    r.endMatch('CT', null);
+    const sock = a.socket.events.find((e) => e[0] === 'progress');
+    assert.ok(sock && sock[1].entry.r === 'loss', 'loss recorded for the side the player belonged to');
+    assert.deepStrictEqual(sock[1].entry.sc, [3, 13]);
+    return st.close();
+  });
+});
+
+test('store: concurrent first logins for one new code create a single account', () => {
+  const st = tmpStore();
+  return Promise.all([st.auth('RACE123', TOKEN, 'A'), st.auth('RACE123', TOKEN, 'A')]).then(async ([x, y]) => {
+    assert.ok(x.ok && y.ok);
+    assert.strictEqual([x, y].filter((r) => r.created).length, 1, 'only one creation');
+    const z = await st.auth('RACE123', 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', 'X');
+    assert.ok(!z.ok, 'other token still rejected');
+    return st.close();
+  });
+});
+
 for (const mapId of S.MAP_ORDER) {
   test(`full 10-bot match on ${mapId} completes with a winner`, () => {
     Object.assign(S.CONFIG.ROUND, { WARMUP: 1, FREEZE: 1, POST: 1, GAMEOVER: 1, LIVE: 90 });

@@ -266,7 +266,7 @@ table.end-table td:first-child, table.end-table th:first-child { text-align: lef
 .tb.big { width: 82px; height: 82px; font-size: 30px; }
 .tb.sm { width: 42px; height: 42px; font-size: 15px; }
 #tFire { right: calc(26px + var(--safe-r)); bottom: calc(120px + var(--safe-b)); }
-#tFire2 { left: calc(24px + var(--safe-l)); top: 38%; }
+#tFire2 { left: calc(24px + var(--safe-l)); top: 46%; }   /* below the money readout on short phone screens */
 #tJump { right: calc(122px + var(--safe-r)); bottom: calc(40px + var(--safe-b)); }
 #tCrouch { right: calc(190px + var(--safe-r)); bottom: calc(24px + var(--safe-b)); }
 #tReload { right: calc(120px + var(--safe-r)); bottom: calc(196px + var(--safe-b)); }
@@ -282,6 +282,8 @@ body.touch #moneyBox { top: calc(140px + var(--safe-t)); font-size: 17px; }
 body.touch #killfeed { top: calc(64px + var(--safe-t)); }
 body.touch .kf { font-size: 11px; padding: 3px 7px; }
 body.touch .kf:nth-last-child(n+5) { display: none; }
+/* landscape phones: the scope / fire column starts right under the killfeed → keep it to 2 lines */
+@media (max-height: 480px) { body.touch .kf:nth-last-child(n+3) { display: none; } }
 body.touch #weaponBox { right: calc(260px + var(--safe-r)); }
 body.touch .vital { font-size: 20px; min-width: 76px; padding: 4px 9px 7px; }
 body.touch #ammo { font-size: 24px; }
@@ -333,7 +335,9 @@ button.primary.big::after { content: ''; position: absolute; top: 0; bottom: 0; 
 .news-h { font: 800 10.5px var(--font); letter-spacing: .25em; color: #111; background: var(--acc); padding: 6px 12px; }
 .news-b { padding: 10px 12px; font-size: 12px; line-height: 1.6; color: #cdd5dd; }
 .news-b b { color: #fff; }
-@media (max-width: 1240px), (max-height: 560px) { .hero-side { display: none; } }
+/* the news card sits on top of the panes: only next to PLAY, and only when there is room for both */
+#menu:not([data-tab="play"]) .hero-side { display: none; }
+@media (max-width: 1340px), (max-height: 560px) { .hero-side { display: none; } }
 
 /* friends */
 .mycode { display: flex; align-items: center; gap: 12px; }

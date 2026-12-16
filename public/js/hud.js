@@ -72,7 +72,7 @@ export class HUD {
       this.set('ggBox', `<b>SİLAH ${st.gg + 1}/${M.ladder.length}</b><img src="${weaponIcon(cur)}" alt="">${nxt ? `<small>sonraki: ${SHORT(nxt)}</small>` : '<small>SON SİLAH!</small>'}`, 'html');
     }
     this.toggle('protectBar', !!st.protect);
-    this.toggle('moneyBox', !!(M.buy || M.freeBuy));
+    this.toggle('moneyBox', !!M.buy);   // death match buys are free: a $16000 readout means nothing there
     this.set('scT', String(st.score.T));
     this.set('scCT', String(st.score.CT));
     const pips = (alive, total) => { let h = ''; for (let i = 0; i < total; i++) h += `<i class="${i < alive ? '' : 'dead'}"></i>`; return h; };

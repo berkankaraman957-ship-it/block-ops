@@ -47,7 +47,11 @@ export class Input {
       if (e.code === 'Tab') { e.preventDefault(); this.emit('scoreboard', true); return; }
       if (e.code === 'Escape') { this.emit('escape'); return; }
       if (['Space', 'ControlLeft', 'KeyC', 'F3'].includes(e.code)) e.preventDefault();
-      if (!e.repeat && discrete[e.code]) this.emit(discrete[e.code]);
+      if (!e.repeat && discrete[e.code]) {
+        // the key that opens the chat box must not also be typed into it ("yselam")
+        if (discrete[e.code] === 'chat' || discrete[e.code] === 'teamChat') e.preventDefault();
+        this.emit(discrete[e.code]);
+      }
       if (!e.repeat && e.code === 'KeyV') this.emit('ptt', true);
       this.keys.add(e.code);
     });

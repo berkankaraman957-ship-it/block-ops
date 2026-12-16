@@ -9,6 +9,14 @@ npm start              # http://localhost:3000
 npm test               # 41 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, hesaplar, adil oyun, her haritada tam bot maçı)
 ```
 
+### v3.2.3 — oyun testi düzeltmeleri
+- Sohbeti açan tuş (Y/U) artık mesajın başına yazılmıyor ("yselam" hatası).
+- "Yenilikler" kartı yalnızca OYNA sekmesinde ve ekranda yer varken görünür (Profil/Ayarlar/Arkadaşlar içeriğinin üstüne biniyordu).
+- Takım arkadaşlarının isim etiketleri üst üste binmiyor (yakındaki önde, çakışan bir satır yukarı kayar).
+- İzlerken sağ alttaki silah kutusu izlenen oyuncunun silahını gösterir (eskiden kendi bıçağın görünüyordu).
+- Telefonda: sol ateş butonu para göstergesinin altına indi, yatay ekranda ölüm listesi 2 satır (nişan butonunun altında kalıyordu).
+- Ölüm Maçı'nda anlamsız para göstergesi gizlendi; menüdeki kayan çizgi animasyonu kaldırıldı.
+
 ### v3.2.1 — akıcılık düzeltmesi
 - Otomatik grafik artık tek bir takılmada çözünürlüğü düşürmüyor; sekme değiştirme / anlık takılmalar FPS ölçümüne sayılmıyor.
 - Çözünürlük en fazla x0.75'e iner (eskiden x0.5 — "piksel piksel" görüntü) ve FPS düzelince geri yükselir (60 Hz ekranlarda eskiden hiç geri gelmiyordu).

@@ -342,7 +342,9 @@ class Game {
     document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {
       document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('on', x === t));
       document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.dataset.pane === t.dataset.tab));
+      $('menu').dataset.tab = t.dataset.tab;   // the news card only shows next to the PLAY pane
     }));
+    $('menu').dataset.tab = 'play';
     $('verText').textContent = 'v' + CONFIG.VERSION + ' · ' + S.MAP_ORDER.length + ' harita · ' + S.MODE_ORDER.length + ' mod · ' + Object.keys(WEAPONS).length + ' silah/bomba';
   }
   showModeDesc() {
@@ -1278,10 +1280,12 @@ class Game {
         }
         this.camYaw = this.yaw; this.camPitch = this.pitch; this.camRoll = f * 0.4;
         spec = 'Öldün';
+        this.specWeapon = null;
       } else {
         const list = this.spectateCandidates();
         if (!this.specTarget || !list.includes(this.specTarget)) { this.specTarget = list[0] || null; this.specIdx = 0; }
         const r = this.specTarget && this.remotes.get(this.specTarget);
+        this.specWeapon = r && r.state && WEAPONS[r.state.w] ? r.state.w : null;
         if (r && r.state) {
           const s = r.state;
           this.camPos = [s.x, s.y + (s.crouch ? CONFIG.PLAYER.CROUCH_EYE : CONFIG.PLAYER.EYE), s.z];
@@ -1371,11 +1375,13 @@ class Game {
     let progress = null;
     if (this.you && this.you.pl > 0) progress = { label: 'BOMBA KURULUYOR...', f: this.you.pl };
     else if (b && b.dp && this.myPub && this.myPub.df) progress = { label: 'BOMBA İMHA EDİLİYOR...', f: b.dp };
+    const specW = !this.alive && this.specWeapon && this.specTarget ? this.specWeapon : null;
     const hudDue = now - this.hudAt >= 1000 / this.perf.hudHz || flash > 0;
     if (hudDue) this.hudAt = now;
     if (hudDue) this.hud.update({
       phase: this.phase, phaseEnd: this.phaseEnd, serverNow, round: this.round, score: this.score, you: this.you,
-      ammo, reserve, weaponId: this.curWeaponId(), slots: this.you ? this.you.wp : {}, slot: this.slot,
+      // while spectating, the weapon box shows the watched player's gun (not my own knife)
+      ammo: specW ? '—' : ammo, reserve: specW ? '—' : reserve, weaponId: specW || this.curWeaponId(), slots: specW ? {} : this.you ? this.you.wp : {}, slot: this.slot,
       spreadPx: Math.min(60, (spreadDeg + recoilSpread) * pxPerDeg), scoped: this.alive && this.scoped > 0,
       showCrosshair: this.alive, bomb: b, myTeam: this.myTeam,
       iCarryBomb: !!(b && b.s === 'carried' && b.c === this.myId), aliveT, aliveCT, totalT, totalCT, progress, flash,
@@ -1607,16 +1613,11 @@ class Game {
     const used = new Set();
     if (this.inGame) {
       const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+      const items = [];
       const place = (key, x, y, z, text, cls) => {
         const p = M4.transformPoint(this.vp, x, y, z);
         if (p[3] <= 0 || Math.abs(p[0]) > 1.1 || Math.abs(p[1]) > 1.1) return;
-        let el = this.tagEls.get(key);
-        if (!el) { el = document.createElement('div'); $('tags').appendChild(el); this.tagEls.set(key, el); }
-        el.className = 'tag ' + cls;
-        if (el.textContent !== text) el.textContent = text;
-        el.style.left = ((p[0] * 0.5 + 0.5) * w).toFixed(1) + 'px';
-        el.style.top = ((-p[1] * 0.5 + 0.5) * h).toFixed(1) + 'px';
-        used.add(key);
+        items.push({ key, text, cls, depth: p[3], sx: (p[0] * 0.5 + 0.5) * w, sy: (-p[1] * 0.5 + 0.5) * h });
       };
       for (const [id, r] of this.remotes) {
         if (!r.state || !r.state.alive || id === this.specTarget) continue;
@@ -1626,6 +1627,28 @@ class Game {
       }
       const b = this.bombState;
       if (b && (b.s === 'planted' || (b.s === 'dropped' && this.myTeam === 'T'))) place('bomb', b.x, b.y + 0.9, b.z, '💣', 'bomb');
+      // de-clutter: nearest first; a tag that would overlap one already placed moves up a line
+      // (teammates standing in a row used to print their names on top of each other)
+      items.sort((p, q) => p.depth - q.depth);
+      const boxes = [];
+      for (const it of items) {
+        const half = it.text.length * 3.6 + 6;
+        let y = it.sy;
+        for (let guard = 0; guard < 6; guard++) {
+          const hit = boxes.find((bx) => Math.abs(bx.x - it.sx) < bx.half + half && Math.abs(bx.y - y) < 14);
+          if (!hit) break;
+          y = hit.y - 15;
+        }
+        boxes.push({ x: it.sx, y, half });
+        let el = this.tagEls.get(it.key);
+        if (!el) { el = document.createElement('div'); $('tags').appendChild(el); this.tagEls.set(it.key, el); }
+        el.className = 'tag ' + it.cls;
+        if (el.textContent !== it.text) el.textContent = it.text;
+        el.style.left = it.sx.toFixed(1) + 'px';
+        el.style.top = y.toFixed(1) + 'px';
+        el.style.zIndex = String(1000 - Math.round(it.depth));
+        used.add(it.key);
+      }
     }
     for (const [k, el] of this.tagEls) if (!used.has(k)) { el.remove(); this.tagEls.delete(k); }
   }

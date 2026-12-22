@@ -5,7 +5,7 @@
  *   budget (anti speed-hack), runs shared physics, records position history.
  * - Lag-compensated hit detection: shooter's view angles + seeded spread/recoil/pellets are
  *   re-simulated on the server; victims are rewound to the client's render time.
- * - CS-style competitive loop: warmup → freeze/buy → live → post, MR12, halftime swap,
+ * - CS-style competitive loop: warmup → freeze/buy → live → post, MR12, halftime swap, MR3 overtime,
  *   economy with loss bonus, bomb plant/defuse, destructible voxels.
  * - Grenades (HE / flash / smoke) simulated server-side with voxel bouncing.
  * - Per-room map (rotates after every match) and difficulty preset.
@@ -482,10 +482,17 @@ class Room {
       if (!normal && res.normal) { normal = res.normal; bt = res.blockType; }
     }
     if (summary.dealt > 0 && p.socket) p.socket.emit('hitc', { d: Math.round(summary.dealt), hs: summary.head ? 1 : 0, k: summary.killed ? 1 : 0 });
-    this.io.to(this.id).emit('shot', {
-      i: p.id, w: w.id, o: [r2(eye[0]), r2(eye[1]), r2(eye[2])], e: ends.length === 1 ? ends[0] : ends,
-      n: normal, bt, hp: hitAny ? 1 : 0
-    });
+    // Shots carry the shooter's exact position: only players who could hear them (or whose
+    // surroundings the bullets hit) get them, not the whole map. Teammates / spectators always.
+    const shotMsg = { i: p.id, w: w.id, o: [r2(eye[0]), r2(eye[1]), r2(eye[2])], e: ends.length === 1 ? ends[0] : ends, n: normal, bt, hp: hitAny ? 1 : 0 };
+    const hear2 = (w.melee ? 10 : 48) ** 2;
+    for (const q of this.players.values()) {
+      if (!q.socket) continue;
+      let send = q === p || q.team === p.team || (q.team !== 'T' && q.team !== 'CT');
+      if (!send) { const dx = q.x - p.x, dz = q.z - p.z; send = dx * dx + dz * dz < hear2; }
+      if (!send) for (const e of ends) { const dx = q.x - e[0], dz = q.z - e[2]; if (dx * dx + dz * dz < 400) { send = true; break; } }
+      if (send) q.socket.emit('shot', shotMsg);
+    }
     if (ws.ammo === 0 && ws.reserve > 0 && !w.melee) p.reloadEnd = now + w.reload * 1000 + 250;
   }
 
@@ -575,7 +582,11 @@ class Room {
     };
     if (this.world.isSolid(Math.floor(g.x), Math.floor(g.y), Math.floor(g.z))) { g.x = eye[0]; g.y = eye[1]; g.z = eye[2]; }
     this.nades.push(g);
-    this.io.to(this.id).emit('throw', { i: p.id, ty: type });
+    for (const q of this.players.values()) {   // "who threw what": heard nearby only
+      if (!q.socket) continue;
+      const dx = q.x - p.x, dz = q.z - p.z;
+      if (q.team === p.team || (q.team !== 'T' && q.team !== 'CT') || dx * dx + dz * dz < 900) q.socket.emit('throw', { i: p.id, ty: type });
+    }
     if (this.nadeCount(p) === 0) this.switchSlot(p, p.weapons[1] ? 1 : 2, true);
     else if (!p.nades[type]) this.switchSlot(p, 4, false);
     p.drawEnd = now + 450;
@@ -938,7 +949,7 @@ class Room {
     this.round = 0;
     this.matchStartAt = this.now();
     this.recordedAccts = new Set();   // an account gets ONE result per match (reconnects, second sockets)
-    this.score = { T: 0, CT: 0 };
+    this.score = { T: 0, CT: 0 }; this.otBlock = 0;
     this.lossStreak = { T: 0, CT: 0 };
     const M = this.mode;
     for (const p of this.players.values()) {
@@ -1062,26 +1073,51 @@ class Room {
     return { n: best.name, t: best.team, txt, k: best.roundKills };
   }
 
+  /** rounds a team needs to win right now (regulation, or the current MR3 overtime block) */
+  winTarget(total) {
+    const M = this.mode;
+    if (!M.ot || total <= M.maxRounds) return M.win;
+    const R = M.ot.rounds, block = Math.ceil((total - M.maxRounds) / R) - 1;
+    return M.maxRounds / 2 + block * (R / 2) + R / 2 + 1;
+  }
+
+  /** halftime / overtime side swap */
+  swapSides(money, msg) {
+    for (const p of this.players.values()) {
+      if (p.team === 'T') p.team = 'CT'; else if (p.team === 'CT') p.team = 'T';
+      if (p.lockedTeam) p.lockedTeam = p.lockedTeam === 'T' ? 'CT' : 'T';
+      p.money = money;
+      p.alive = false;
+      this.giveDefaults(p);
+    }
+    this.score = { T: this.score.CT, CT: this.score.T };
+    this.lossStreak = { T: 0, CT: 0 };
+    this.io.to(this.id).emit('half', { sc: this.score, ot: this.otBlock || 0 });
+    this.broadcastMsg(msg);
+  }
+
   afterPost() {
     const total = this.score.T + this.score.CT;
     const M = this.mode;
-    if (this.score.T >= M.win || this.score.CT >= M.win || total >= M.maxRounds) {
-      const winner = this.score.T > this.score.CT ? 'T' : this.score.CT > this.score.T ? 'CT' : 'DRAW';
-      this.endMatch(winner, null);
-      return;
-    }
-    if (M.half && total === M.half) {
-      for (const p of this.players.values()) {
-        if (p.team === 'T') p.team = 'CT'; else if (p.team === 'CT') p.team = 'T';
-        if (p.lockedTeam) p.lockedTeam = p.lockedTeam === 'T' ? 'CT' : 'T';
-        p.money = this.diff.startMoney;
-        p.alive = false;
-        this.giveDefaults(p);
+    const lead = Math.max(this.score.T, this.score.CT);
+    const leader = this.score.T > this.score.CT ? 'T' : this.score.CT > this.score.T ? 'CT' : 'DRAW';
+    if (lead >= this.winTarget(total)) { this.endMatch(leader, null); return; }
+    if (total >= M.maxRounds) {
+      if (!M.ot) { this.endMatch(leader, null); return; }
+      const R = M.ot.rounds, into = total - M.maxRounds;
+      if (into % R === 0) {
+        // regulation or an overtime block ended level → next overtime block (same sides, fresh money)
+        this.otBlock = into / R + 1;
+        if (this.otBlock > M.ot.max) { this.endMatch('DRAW', null); return; }
+        for (const p of this.players.values()) { p.money = M.ot.money; p.alive = false; this.giveDefaults(p); }
+        this.lossStreak = { T: 0, CT: 0 };
+        this.io.to(this.id).emit('overtime', { n: this.otBlock, sc: this.score });
+        this.broadcastMsg(`UZATMA ${this.otBlock} — ilk ${this.winTarget(total + 1)} raunda ulaşan kazanır · herkese $${M.ot.money}`);
+      } else if (into % R === R / 2) {
+        this.swapSides(M.ot.money, 'UZATMA DEVRE ARASI — Takımlar taraf değiştirdi!');
       }
-      this.score = { T: this.score.CT, CT: this.score.T };
-      this.lossStreak = { T: 0, CT: 0 };
-      this.io.to(this.id).emit('half', { sc: this.score });
-      this.broadcastMsg('DEVRE ARASI — Takımlar taraf değiştirdi!');
+    } else if (M.half && total === M.half) {
+      this.swapSides(this.diff.startMoney, 'DEVRE ARASI — Takımlar taraf değiştirdi!');
     }
     this.startRound();
   }
@@ -1225,7 +1261,7 @@ class Room {
           this.phase = 'warmup';
           this.phaseEnd = 0;
           this.round = 0;
-          this.score = { T: 0, CT: 0 };
+          this.score = { T: 0, CT: 0 }; this.otBlock = 0;
           this.bomb = { state: 'none' };
           this.nades = []; this.smokes = [];
           this.io.to(this.id).emit('wreset', { map: this.mapId });

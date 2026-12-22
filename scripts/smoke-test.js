@@ -19,7 +19,6 @@ const Room = require('../server/Room.js');
 const { Store } = require('../server/store.js');
 const C = require('../shared/cosmetics.js');
 const os = require('os');
-const fs = require('fs');
 const path = require('path');
 
 let passed = 0;
@@ -565,9 +564,10 @@ test('anti-cheat: spread is not predictable from data the client knows', () => {
     a.alive = true; a.x = 32.5; a.y = 1; a.z = 20; a.vx = a.vz = 0; a.onGround = true; a.num = 7;
     a.weapons[1] = { id: 'ranger', ammo: 5, reserve: 10 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0; a.lastShot = -1e9; a.nextShot = 0; a.recoilIdx = 0; a.scoped = 0;
     a.lastShotSeq = 0; a.socket.events.length = 0;
-    const io = r.io; let shot = null; r.io = { to: () => ({ emit: (e, d) => { if (e === 'shot') shot = d; } }) };
     r.onShoot(a, { seq: 1, yaw: 0, pitch: 0, t: r.now() });
-    r.io = io; ends.push(JSON.stringify(shot && shot.e));
+    const ev = a.socket.events.find((e) => e[0] === 'shot');
+    assert.ok(ev, 'the shooter gets its own shot event');
+    ends.push(JSON.stringify(ev[1].e));
   }
   assert.notStrictEqual(ends[0], ends[1], 'same player number + same seq no longer give the same spread');
 });
@@ -592,6 +592,70 @@ test('rewards: one account, one result per match; late joiners never inherit a w
     assert.strictEqual(prog(late.socket)[0][1].entry.r, 'draw', 'no free win for a late joiner');
     return st.close();
   });
+});
+
+test('security: only this site, the apps, LAN and listed origins may open a game connection', () => {
+  const { makeOriginCheck } = require('../server/origin.js');
+  const ok = makeOriginCheck('https://friend.example');
+  const H = 'blockops.example';
+  for (const o of [undefined, 'https://blockops.example', 'capacitor://localhost', 'https://localhost', 'http://localhost:3000',
+    'http://192.168.1.20:3000', 'http://10.0.0.5', 'http://172.20.1.1', 'https://friend.example']) assert.ok(ok(o, H), 'allowed: ' + o);
+  for (const o of ['https://evil.example', 'http://10.evil.com', 'http://192.168.1.evil.com', 'http://172.15.0.1', 'http://8.8.8.8',
+    'null', 'file://x', 'javascript:alert(1)', 'https://blockops.example.evil.com', 'http://999.1.1.1']) assert.ok(!ok(o, H), 'blocked: ' + o);
+  assert.ok(makeOriginCheck('*')('https://anything.example', H), 'CORS_ORIGIN=* opens it up');
+});
+
+test('chat / names: profanity is masked, innocent words are untouched', () => {
+  const { filter } = require('../server/profanity.js');
+  for (const w of ['amk', 'siktir git', 'orospu', 'OROSPU çocuğu', 'f u c k', 'fuuuck you', 'piç', 's1kt1r', 'nigger', 'yarrak'])
+    assert.ok(filter(w).flagged, 'flagged: ' + w);
+  for (const w of ['götürmek lazım', 'sikke topladım', 'amca geldi', 'shiitake', 'Scunthorpe', 'class', 'assume', 'iyi oyundu', 'A noktası'])
+    assert.ok(!filter(w).flagged, 'clean: ' + w);
+  const m = filter('siktir git noob').clean;
+  assert.ok(!/siktir/i.test(m) && /\*/.test(m) && /noob/.test(m), 'only the bad word is masked: ' + m);
+});
+
+test('anti-cheat: shot sounds are not broadcast to far-away enemies', () => {
+  const r = makeRoom({ mode: 'dm' });
+  const a = r.addHuman(fakeSocket('sh'), 'SH'); r.assignTeam(a, 'T');
+  const far = r.addHuman(fakeSocket('far'), 'FAR'); r.assignTeam(far, 'CT');
+  const near = r.addHuman(fakeSocket('near'), 'NEAR'); r.assignTeam(near, 'CT');
+  r.phase = 'live';
+  for (const p of [a, far, near]) { p.alive = true; p.y = 1; p.onGround = true; }
+  a.x = 10; a.z = 10; near.x = 14; near.z = 14; far.x = a.x + 200; far.z = a.z + 200;
+  a.weapons[1] = { id: 'ranger', ammo: 5, reserve: 10 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0; a.lastShot = -1e9; a.nextShot = 0; a.recoilIdx = 0; a.scoped = 0; a.lastShotSeq = 0;
+  r.onShoot(a, { seq: 1, yaw: Math.PI, pitch: 0, t: r.now() });   // aim away from both enemies
+  const got = (p) => p.socket.events.some((e) => e[0] === 'shot');
+  assert.ok(got(a), 'shooter sees own shot');
+  assert.ok(got(near), 'nearby enemy hears it');
+  assert.ok(!got(far), 'an enemy 280 m away gets nothing to triangulate');
+});
+
+test('competitive: 12-12 goes to MR3 overtime (16 wins, side swap after 3, $10000)', () => {
+  const r = makeRoom({ mode: 'comp' });
+  const a = r.addHuman(fakeSocket('ot'), 'OT'); r.assignTeam(a, 'T');
+  r.startMatch();
+  let ended = null; const endMatch = r.endMatch.bind(r); r.endMatch = (w) => { ended = w; };
+  r.startRound = () => {};
+  const roomEv = []; r.io = { to: () => ({ emit: (e, d) => roomEv.push([e, d]) }) };
+  r.score = { T: 12, CT: 12 }; r.afterPost();
+  assert.strictEqual(ended, null, '12-12 is not the end');
+  assert.strictEqual(r.otBlock, 1); assert.strictEqual(a.money, 10000); assert.strictEqual(a.team, 'T', 'no swap at the start of overtime');
+  assert.ok(roomEv.some((e) => e[0] === 'overtime'), 'everyone is told about overtime');
+  r.score = { T: 14, CT: 13 }; r.afterPost();
+  assert.strictEqual(a.team, 'CT', 'sides swap after 3 overtime rounds'); assert.deepStrictEqual(r.score, { T: 13, CT: 14 });
+  r.score = { T: 15, CT: 13 }; r.afterPost(); assert.strictEqual(ended, null, '15 is not enough in OT 1');
+  r.score = { T: 16, CT: 13 }; r.afterPost(); assert.strictEqual(ended, 'T', '16 wins overtime 1');
+  ended = null; r.score = { T: 15, CT: 15 }; r.afterPost();
+  assert.strictEqual(ended, null); assert.strictEqual(r.otBlock, 2, '15-15 → overtime 2 (first to 19)');
+  r.score = { T: 18, CT: 17 }; r.afterPost(); assert.strictEqual(ended, null);
+  r.score = { T: 19, CT: 17 }; r.afterPost(); assert.strictEqual(ended, 'T');
+  ended = null; r.score = { T: 27, CT: 27 }; r.afterPost();
+  assert.strictEqual(ended, 'DRAW', 'endless ties stop after the last overtime');
+  assert.strictEqual(r.winTarget(10), 13);
+  r.endMatch = endMatch;
+  const k = makeRoom({ mode: 'knife' }); let kw = null; k.endMatch = (w) => { kw = w; }; k.startRound = () => {};
+  k.score = { T: 7, CT: 8 }; k.afterPost(); assert.strictEqual(kw, 'CT', 'modes without overtime are unchanged');
 });
 
 for (const mapId of S.MAP_ORDER) {

@@ -8,7 +8,7 @@ on:
       server_url:
         description: 'Oyun sunucusu adresi (https://...)'
         required: true
-        default: 'https://blockops-server.onrender.com'
+        default: 'https://blockops-server-kz4j.onrender.com'
 
 permissions:
   contents: read
@@ -21,12 +21,12 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund

@@ -125,7 +125,7 @@ class FileBackend {
     this.file = file;
     this.name = 'file';
     this.db = { players: {}, matches: {}, reports: [] };
-    try { this.db = Object.assign(this.db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (e) { /* new file */ }
+    try { this.db = Object.assign(this.db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { /* new file */ }
     this.timer = null;
   }
   flush() {
@@ -159,7 +159,7 @@ class FileBackend {
 function isServiceKey(key) {
   if (key.startsWith('sb_')) return key.startsWith('sb_secret_');
   try { const pl = JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString()); return pl.role === 'service_role'; }
-  catch (e) { return true; }   // unknown format: let the self test decide
+  catch { return true; }   // unknown format: let the self test decide
 }
 
 class Store {
@@ -369,7 +369,7 @@ class Store {
     const p = await this.get(code).catch(() => null);
     if (!p || p.token_hash !== sha(token)) return { ok: false, err: 'Yetkisiz' };
     this.cache.delete(code); this.dirty.delete(code);
-    try { await this.backend.remove(code); } catch (e) { return { ok: false, err: 'Silinemedi, tekrar dene' }; }
+    try { await this.backend.remove(code); } catch { return { ok: false, err: 'Silinemedi, tekrar dene' }; }
     return { ok: true };
   }
 

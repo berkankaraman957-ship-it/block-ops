@@ -28,7 +28,7 @@ export class Voice {
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       this.applyMic();
       this.onStatus(this.openMic ? 'Mikrofon açık' : 'Bas-konuş hazır');
-    } catch (e) {
+    } catch {
       this.stream = null;
       this.onStatus('Mikrofon izni yok — sadece dinliyorsun');
     }
@@ -51,7 +51,7 @@ export class Voice {
   close(id) {
     const p = this.peers.get(id);
     if (!p) return;
-    try { p.pc.close(); } catch (e) { /* ignore */ }
+    try { p.pc.close(); } catch { /* ignore */ }
     if (p.audio) { p.audio.srcObject = null; p.audio.remove(); }
     this.peers.delete(id);
   }
@@ -80,7 +80,7 @@ export class Voice {
           const o = await pc.createOffer();
           await pc.setLocalDescription(o);
           this.send(id, { type: 'offer', sdp: o.sdp });
-        } catch (e) { this.close(id); }
+        } catch { this.close(id); }
       })();
     }
     return pc;
@@ -104,7 +104,7 @@ export class Voice {
       } else if (sig.type === 'ice' && p && sig.c) {
         await p.pc.addIceCandidate(sig.c);
       }
-    } catch (e) { /* stale / out-of-order signalling: ignore */ }
+    } catch { /* stale / out-of-order signalling: ignore */ }
   }
 
   applyMic() {

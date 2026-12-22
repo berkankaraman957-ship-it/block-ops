@@ -4,6 +4,51 @@
 const S = window.SHARED;
 const BTN = S.BTN;
 
+/**
+ * Rebindable actions. `key` is the default; `extra` are fixed second keys (arrows, Enter…) that
+ * keep working unless the player binds that key to something else. `hold` actions are read every
+ * frame, the others fire once per press.
+ */
+export const ACTIONS = [
+  { id: 'forward', label: 'İleri', key: 'KeyW', extra: ['ArrowUp'], hold: true },
+  { id: 'back', label: 'Geri', key: 'KeyS', extra: ['ArrowDown'], hold: true },
+  { id: 'left', label: 'Sola', key: 'KeyA', extra: ['ArrowLeft'], hold: true },
+  { id: 'right', label: 'Sağa', key: 'KeyD', extra: ['ArrowRight'], hold: true },
+  { id: 'jump', label: 'Zıpla', key: 'Space', hold: true },
+  { id: 'crouch', label: 'Eğil', key: 'ControlLeft', extra: ['KeyC'], hold: true },
+  { id: 'walk', label: 'Sessiz yürü', key: 'ShiftLeft', extra: ['ShiftRight'], hold: true },
+  { id: 'use', label: 'Bomba kur/çöz · silah al', key: 'KeyE', hold: true },
+  { id: 'reload', label: 'Şarjör', key: 'KeyR' },
+  { id: 'slot1', label: 'Ana silah', key: 'Digit1' },
+  { id: 'slot2', label: 'Tabanca', key: 'Digit2' },
+  { id: 'slot3', label: 'Bıçak', key: 'Digit3' },
+  { id: 'slot4', label: 'Bombalar', key: 'Digit4', extra: ['Digit5'] },
+  { id: 'lastWeapon', label: 'Son silah', key: 'KeyQ' },
+  { id: 'dropWeapon', label: 'Silahı at', key: 'KeyG' },
+  { id: 'inspect', label: 'Silahı incele', key: 'KeyF' },
+  { id: 'buy', label: 'Market', key: 'KeyB' },
+  { id: 'scoreboard', label: 'Skor tablosu', key: 'Tab', hold: true },
+  { id: 'chat', label: 'Genel sohbet', key: 'KeyY', extra: ['Enter'] },
+  { id: 'teamChat', label: 'Takım sohbeti', key: 'KeyU' },
+  { id: 'ptt', label: 'Bas-konuş', key: 'KeyV', hold: true },
+  { id: 'teamMenu', label: 'Menü', key: 'KeyM' },
+  { id: 'nextSpec', label: 'Sonraki oyuncuyu izle', key: 'KeyN' },
+  { id: 'stats', label: 'Performans bilgisi', key: 'F3' }
+];
+const BINDS_KEY = 'blockops.binds';
+
+/** readable key name: KeyW → W, Digit1 → 1, ControlLeft → Ctrl … */
+export function keyLabel(code) {
+  if (!code) return '—';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Numpad')) return 'Num ' + code.slice(6);
+  const map = { Space: 'Space', ControlLeft: 'Ctrl', ControlRight: 'Sağ Ctrl', ShiftLeft: 'Shift', ShiftRight: 'Sağ Shift', AltLeft: 'Alt',
+    AltRight: 'AltGr', Tab: 'Tab', Enter: 'Enter', Backspace: '⌫', CapsLock: 'Caps', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
+    Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Semicolon: ';', Quote: "'", Backslash: '\\', Comma: ',', Period: '.', Slash: '/' };
+  return map[code] || code;
+}
+
 export class Input {
   constructor(canvas, touchRoot, isTouch) {
     this.canvas = canvas;
@@ -20,6 +65,7 @@ export class Input {
     this.touchHeld = { jump: false, use: false, walk: false };
     this.crouchToggle = false;
     this.sens = 1; this.touchSens = 1;
+    this.loadBinds();
     this.bindKeyboard();
     if (isTouch) this.bindTouch(touchRoot);
   }
@@ -32,34 +78,64 @@ export class Input {
     if (this.isTouch || this.locked) return;
     try {
       const p = this.canvas.requestPointerLock({ unadjustedMovement: true });
-      if (p && p.catch) p.catch(() => { try { this.canvas.requestPointerLock(); } catch (e) { /* ignore */ } });
-    } catch (e) { try { this.canvas.requestPointerLock(); } catch (e2) { /* ignore */ } }
+      if (p && p.catch) p.catch(() => { try { this.canvas.requestPointerLock(); } catch { /* ignore */ } });
+    } catch { try { this.canvas.requestPointerLock(); } catch { /* ignore */ } }
   }
   releaseLock() { if (this.locked) document.exitPointerLock(); }
 
+  // ---- key bindings
+  loadBinds() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(BINDS_KEY)) || {}; } catch { saved = {}; }
+    this.binds = {};
+    for (const a of ACTIONS) this.binds[a.id] = typeof saved[a.id] === 'string' && saved[a.id] !== 'Escape' ? saved[a.id] : a.key;
+    this.rebuildBinds();
+  }
+  rebuildBinds() {
+    this.codeMap = new Map();
+    for (const a of ACTIONS) if (this.binds[a.id]) this.codeMap.set(this.binds[a.id], a.id);
+    for (const a of ACTIONS) for (const k of a.extra || []) if (!this.codeMap.has(k)) this.codeMap.set(k, a.id);   // fixed extras yield to custom binds
+  }
+  /** bind `code` to action `id`; a key already used elsewhere swaps over. Returns the action that lost it. */
+  setBind(id, code) {
+    if (code === 'Escape') return null;
+    let swapped = null;
+    for (const a of ACTIONS) if (a.id !== id && this.binds[a.id] === code) { this.binds[a.id] = this.binds[id]; swapped = a.id; }
+    this.binds[id] = code;
+    this.rebuildBinds();
+    try { localStorage.setItem(BINDS_KEY, JSON.stringify(this.binds)); } catch { /* ignore */ }
+    return swapped;
+  }
+  resetBinds() { try { localStorage.removeItem(BINDS_KEY); } catch { /* ignore */ } this.loadBinds(); }
+  keyOf(id) { return keyLabel(this.binds[id]); }
+  held(id) {
+    for (const k of this.keys) if (this.codeMap.get(k) === id) return true;
+    return false;
+  }
+
   bindKeyboard() {
-    const discrete = {
-      KeyR: 'reload', Digit1: 'slot1', Digit2: 'slot2', Digit3: 'slot3', Digit4: 'slot4', Digit5: 'slot4', KeyG: 'dropWeapon', KeyE: 'usePress', KeyU: 'teamChat', KeyQ: 'lastWeapon',
-      KeyB: 'buy', KeyM: 'teamMenu', KeyY: 'chat', Enter: 'chat', F3: 'stats', KeyN: 'nextSpec', KeyF: 'inspect'
-    };
+    // pressing a bound key fires these events (the rest are read as "held" every frame)
+    const EVENT = { use: 'usePress' };
     window.addEventListener('keydown', (e) => {
+      if (this.capture) { e.preventDefault(); e.stopPropagation(); const cb = this.capture; this.capture = null; cb(e.code); return; }
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
       // in the menus the keyboard belongs to the page: Tab moves focus, Enter / Space press buttons
       if (!this.inGame) { if (e.code === 'Escape') this.emit('escape'); return; }
-      if (e.code === 'Tab') { e.preventDefault(); this.emit('scoreboard', true); return; }
       if (e.code === 'Escape') { this.emit('escape'); return; }
-      if (['Space', 'ControlLeft', 'KeyC', 'F3'].includes(e.code)) e.preventDefault();
-      if (!e.repeat && discrete[e.code]) {
-        // the key that opens the chat box must not also be typed into it ("yselam")
-        if (discrete[e.code] === 'chat' || discrete[e.code] === 'teamChat') e.preventDefault();
-        this.emit(discrete[e.code]);
+      const act = this.codeMap.get(e.code);
+      if (act || e.code === 'Space' || e.code === 'Tab') e.preventDefault();   // no page scrolling / focus jumps in game
+      if (act && !e.repeat) {
+        if (act === 'scoreboard') this.emit('scoreboard', true);
+        else if (act === 'ptt') this.emit('ptt', true);
+        else if (EVENT[act]) this.emit(EVENT[act]);
+        else if (!ACTIONS.find((a) => a.id === act).hold) this.emit(act);
       }
-      if (!e.repeat && e.code === 'KeyV') this.emit('ptt', true);
       this.keys.add(e.code);
-    });
+    }, true);
     window.addEventListener('keyup', (e) => {
-      if (e.code === 'Tab') { e.preventDefault(); this.emit('scoreboard', false); }
-      if (e.code === 'KeyV') this.emit('ptt', false);
+      const act = this.codeMap.get(e.code);
+      if (act === 'scoreboard') { e.preventDefault(); this.emit('scoreboard', false); }
+      if (act === 'ptt') this.emit('ptt', false);
       this.keys.delete(e.code);
     });
     window.addEventListener('blur', () => { this.keys.clear(); this.mouseFire = false; });
@@ -197,10 +273,10 @@ export class Input {
   move() {
     if (!this.enabled) return { mx: 0, mz: 0 };
     let mx = 0, mz = 0;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) mz += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) mz -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) mx += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mx -= 1;
+    if (this.held('forward')) mz += 1;
+    if (this.held('back')) mz -= 1;
+    if (this.held('right')) mx += 1;
+    if (this.held('left')) mx -= 1;
     if (this.isTouch && (this.joy.x || this.joy.y)) {
       mx = this.joy.x; mz = this.joy.y;
       const l = Math.hypot(mx, mz);
@@ -212,11 +288,11 @@ export class Input {
   buttons() {
     if (!this.enabled) return 0;
     let b = 0;
-    if (this.keys.has('Space') || this.touchHeld.jump) b |= BTN.JUMP;
-    if (this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.crouchToggle) b |= BTN.CROUCH;
-    if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) b |= BTN.WALK;
+    if (this.held('jump') || this.touchHeld.jump) b |= BTN.JUMP;
+    if (this.held('crouch') || this.crouchToggle) b |= BTN.CROUCH;
+    if (this.held('walk')) b |= BTN.WALK;
     if (this.isTouch && this.joy.id !== null && Math.hypot(this.joy.x, this.joy.y) < 0.55) b |= BTN.WALK;
-    if (this.keys.has('KeyE') || this.touchHeld.use) b |= BTN.USE;
+    if (this.held('use') || this.touchHeld.use) b |= BTN.USE;
     return b;
   }
 

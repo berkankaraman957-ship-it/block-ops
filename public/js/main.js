@@ -4,13 +4,13 @@
  * lag-compensated shooting (sends render time), recoil-driven camera, spectating,
  * menus and the full render pipeline.
  */
-import { Renderer, BoxBatch, M4, Node } from './engine.js';
+import { Renderer, BoxBatch, M4 } from './engine.js';
 import { WorldRenderer } from './world.js';
 import { ViewModel } from './viewmodel.js';
 import { Avatar, buildBomb, buildGun } from './models.js';
 import { Effects, setParticleBudget } from './effects.js';
 import { Sfx } from './audio.js';
-import { Input } from './input.js';
+import { Input, ACTIONS } from './input.js';
 import { HUD } from './hud.js';
 import { Net } from './net.js';
 import { Voice } from './voice.js';
@@ -49,7 +49,7 @@ function probeGpu() {
     const r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
     const lose = gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
     return String(r || '');
-  } catch (e) { return ''; }
+  } catch { return ''; }
 }
 /** Picks a graphics tier from the GPU name, RAM and CPU cores. */
 function detectTier(gpu) {
@@ -84,9 +84,9 @@ const DEFAULTS = { name: '', room: '', bots: '9', server: '', sens: 1, tsens: 1,
   voice: false, voiceMode: 'ptt', vvol: 0.9, mode: 'comp', vibrate: true, killcam: true, amb: 0.5 };
 function loadSettings() {
   try { return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('blockops.settings') || '{}')); }
-  catch (e) { return Object.assign({}, DEFAULTS); }
+  catch { return Object.assign({}, DEFAULTS); }
 }
-function saveSettings(s) { try { localStorage.setItem('blockops.settings', JSON.stringify(s)); } catch (e) { /* storage unavailable */ } }
+function saveSettings(s) { try { localStorage.setItem('blockops.settings', JSON.stringify(s)); } catch { /* storage unavailable */ } }
 
 // ---------------------------------------------------------------------------
 // GAME
@@ -234,7 +234,7 @@ class Game {
     try {
       const ext = gl.getExtension('WEBGL_debug_renderer_info');
       name = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
-    } catch (e) { name = ''; }
+    } catch { name = ''; }
     this.gpuName = String(name || 'bilinmiyor');
     this.softwareGpu = /swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic/i.test(this.gpuName);
     if (this.softwareGpu) {
@@ -255,7 +255,7 @@ class Game {
       const r = await fetch(base + '/health', { cache: 'no-store' });
       const h = await r.json();
       $('onlineCount').textContent = `${h.players} oyuncu çevrimiçi · ${h.rooms} aktif oda`;
-    } catch (e) { $('onlineCount').textContent = 'Sunucu uyanıyor…'; }
+    } catch { $('onlineCount').textContent = 'Sunucu uyanıyor…'; }
   }
 
   joinRoom(code) {
@@ -415,13 +415,42 @@ class Game {
     box.querySelectorAll('[data-report]').forEach((b) => b.addEventListener('click', () => this.report(b.dataset.report)));
   }
   vibrate(pattern) {
-    if (isTouch && this.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(pattern); } catch (e) { /* ignore */ } }
+    if (isTouch && this.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(pattern); } catch { /* ignore */ } }
   }
 
   // -------------------------------------------------------------------------
   // UI BINDINGS
   // -------------------------------------------------------------------------
+  /** Controls tab: one row per action, click → press a key */
+  renderBinds() {
+    const list = $('bindList');
+    if (!list) return;
+    list.innerHTML = '';
+    for (const a of ACTIONS) {
+      const row = document.createElement('div');
+      const b = document.createElement('button');
+      b.className = 'bind'; b.lang = 'en'; b.textContent = this.input.keyOf(a.id);
+      b.addEventListener('click', () => {
+        b.classList.add('wait'); b.textContent = '…';
+        $('bindMsg').textContent = `"${a.label}" için yeni tuşa bas`;
+        this.input.capture = (code) => {
+          if (code !== 'Escape') {
+            const lost = this.input.setBind(a.id, code);
+            const other = lost && ACTIONS.find((x) => x.id === lost);
+            $('bindMsg').textContent = other ? `"${other.label}" artık ${this.input.keyOf(lost)} tuşunda (yer değiştirdi)` : 'Kaydedildi';
+          } else $('bindMsg').textContent = '';
+          this.renderBinds();
+        };
+      });
+      const lab = document.createElement('span'); lab.textContent = a.label;
+      row.append(b, lab);
+      list.appendChild(row);
+    }
+  }
+
   bindUI() {
+    this.renderBinds();
+    $('btnResetBinds').addEventListener('click', () => { this.input.resetBinds(); $('bindMsg').textContent = 'Varsayılan tuşlar geri yüklendi'; this.renderBinds(); });
     this.buildMenu();
     const s = this.settings;
     if (!s.name) { s.name = 'Oyuncu' + Math.floor(Math.random() * 900 + 100); saveSettings(s); }   // keep the first random name
@@ -558,7 +587,7 @@ class Game {
     this.chatTeam = !!team;
     this.input.releaseLock();
     const c = $('chatInput');
-    c.placeholder = team ? '[TAKIM] Mesaj yaz, Enter ile gönder' : isTouch ? '[HERKES] Mesaj yaz · başına / koyarsan sadece takıma' : '[HERKES] Mesaj yaz, Enter ile gönder (U ya da başına /: takım)';
+    c.placeholder = team ? '[TAKIM] Mesaj yaz, Enter ile gönder' : isTouch ? '[HERKES] Mesaj yaz · başına / koyarsan sadece takıma' : `[HERKES] Mesaj yaz, Enter ile gönder (${this.input.keyOf('teamChat')} ya da başına /: takım)`;
     c.classList.remove('hidden'); c.value = ''; c.focus();
     this.updateInputEnabled();
   }
@@ -716,15 +745,16 @@ class Game {
       if (md.respawn) this.hud.big(md.icon + ' ' + md.label, md.freeBuy ? '[B] ile istediğin silahı bedava al' : 'Her leş = yeni silah · son silah bıçak', '', 3200);
       else if (md.loadout === 'duel' && m.set) this.hud.big('RAUNT ' + m.rd, 'Silahlar: ' + m.set.filter(Boolean).map((w) => WEAPONS[w].name).join(' + '), '', 2600);
       else if (md.loadout === 'knife') this.hud.big('RAUNT ' + m.rd, '🔪 Sadece bıçak!', '', 2600);
-      else this.hud.big('RAUNT ' + m.rd, 'Hazırlık süresi — ' + (isTouch ? '$ butonu' : '[B]') + ' ile market', '', 2600);
+      else this.hud.big('RAUNT ' + m.rd, 'Hazırlık süresi — ' + (isTouch ? '$ butonu' : '[' + this.input.keyOf('buy') + ']') + ' ile market', '', 2600);
       this.sfx.roundStart();
-      if (m.carrier === this.myId) this.hud.centerMsg('💣 Bomba sende! Bir bölgeye (A/B) git ve ' + (isTouch ? 'E butonuna' : 'E tuşuna') + ' basılı tut.', 6000);
+      if (m.carrier === this.myId) this.hud.centerMsg('💣 Bomba sende! Bir bölgeye (A/B) git ve ' + (isTouch ? 'E butonuna' : this.input.keyOf('use') + ' tuşuna') + ' basılı tut.', 6000);
       this.unacked = []; this.recoilIdx = 0;
       this.reloadUntil = 0; this.vm.cancelReload(); this.scoped = 0;
     });
     n.on('live', () => { this.hud.centerMsg('GİT GİT GİT!', 1500); if (this.hud.buyOpen && !(this.you && this.you.cb)) this.toggleBuy(false); });
     n.on('rend', (m) => { this.hud.roundEnd(m, this.myTeam); this.sfx.roundEnd(m.w === this.myTeam); if (m.hl) this.hud.highlight(m.hl); });
     n.on('half', () => this.hud.big('DEVRE ARASI', 'Takımlar taraf değiştiriyor', '', 4000));
+    n.on('overtime', (m) => this.hud.big('UZATMA ' + ((m && m.n) || ''), 'Berabere! 3+3 raunt · herkese $10000', '', 4000));
     n.on('over', (m) => {
       this.killcam = null;
       this.endOpen = true;
@@ -1648,7 +1678,8 @@ class Game {
         const half = it.text.length * 3.6 + 6;
         let y = it.sy;
         for (let guard = 0; guard < 6; guard++) {
-          const hit = boxes.find((bx) => Math.abs(bx.x - it.sx) < bx.half + half && Math.abs(bx.y - y) < 14);
+          let hit = null;
+          for (const bx of boxes) if (Math.abs(bx.x - it.sx) < bx.half + half && Math.abs(bx.y - y) < 14) { hit = bx; break; }
           if (!hit) break;
           y = hit.y - 15;
         }
@@ -1761,7 +1792,7 @@ const Updater = {
       const v = await r.json();
       if (!this.build) { this.build = v.build; return; }
       if (v.build !== this.build && v.build !== this.dismissed) this.show(v);
-    } catch (e) { /* offline / server waking up */ }
+    } catch { /* offline / server waking up */ }
   },
   show(v) {
     const inGame = window.game && window.game.inGame;
@@ -1774,7 +1805,7 @@ const Updater = {
     try {
       if ('caches' in window) for (const k of await caches.keys()) await caches.delete(k);
       if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.update().catch(() => {});
-    } catch (e) { /* ignore */ }
+    } catch { /* ignore */ }
     location.reload();
   }
 };

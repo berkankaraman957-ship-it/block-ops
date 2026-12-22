@@ -4,10 +4,12 @@
  * HTTP static hosting (no framework needed) + Socket.io realtime layer + room/lobby management.
  *
  *   PORT=3000 node server/index.js
- *   CORS_ORIGIN="capacitor://localhost,http://localhost,https://yourdomain.com"
+ *   CORS_ORIGIN="https://other-site.example"   (extra sites allowed to connect; this site and the
+ *                                              mobile apps are always allowed)
  */
 const http = require('http');
 const crypto = require('crypto');
+const { filter: profanity } = require('./profanity');
 const fs = require('fs');
 const path = require('path');
 const Room = require('./Room');
@@ -24,7 +26,8 @@ if (process.env.BLOCKOPS_FAST === '1') {
   Object.assign(S.CONFIG.ROUND, { WARMUP: 2, FREEZE: 1, POST: 1, GAMEOVER: 2, LIVE: 60 });
 }
 const store = new Store();
-const CORS = process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim()) : '*';
+// Which web pages may open a game connection — see server/origin.js
+const originAllowed = require('./origin').makeOriginCheck(process.env.CORS_ORIGIN);
 
 // ---------------------------------------------------------------------------
 // Socket.io (production) — falls back to a tiny ws-based shim ONLY when
@@ -46,7 +49,8 @@ function socketIoClientBundle() {
 try {
   const { Server } = require('socket.io');
   createIO = (server) => new Server(server, {
-    cors: { origin: CORS, methods: ['GET', 'POST'] },
+    cors: { origin: (origin, cb) => cb(null, true), methods: ['GET', 'POST'] },   // real check in allowRequest
+    allowRequest: (req, cb) => cb(null, originAllowed(req.headers.origin, req.headers.host)),
     transports: ['websocket', 'polling'],
     pingInterval: 5000,
     pingTimeout: 10000,
@@ -131,7 +135,7 @@ const server = http.createServer((req, res) => {
   try { handleHttp(req, res); }
   catch (e) {
     console.error('[http] istek hatası', e && e.message);
-    try { if (!res.headersSent) res.writeHead(500); res.end(); } catch (e2) { /* ignore */ }
+    try { if (!res.headersSent) res.writeHead(500); res.end(); } catch { /* ignore */ }
   }
 });
 function handleHttp(req, res) {
@@ -171,11 +175,15 @@ const rooms = new Map();
 function cleanRoomCode(code) {
   return String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 }
+// control characters, zero-width and text-direction marks: used for impersonation / invisible names
+// eslint-disable-next-line no-control-regex -- stripping control characters is the point
+const INVISIBLE_RE = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]', 'g');
 function cleanName(name) {
   let n = String(name || '').normalize('NFKC')
-    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '')   // invisible / direction tricks
+    .replace(INVISIBLE_RE, '')   // invisible / direction tricks
     .replace(/[<>&"'`\\]/g, '').replace(/\s+/g, ' ').trim();
   n = n.replace(/^bot(\s|$)/i, '').trim().slice(0, 16);   // "BOT …" is reserved for bots
+  if (profanity(n).flagged) n = '';                          // offensive names fall back to a random one
   return n || 'Oyuncu' + Math.floor(Math.random() * 900 + 100);
 }
 function newRoomCode() {
@@ -477,11 +485,11 @@ io.on('connection', (socket) => {
     if (!player || !actionLimit()) return;
     const isTeam = text && typeof text === 'object' && text.team;
     const raw = text && typeof text === 'object' ? text.m : text;
-    const t = String(raw || '').replace(/[<>]/g, '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 120).trim();
+    const t = String(raw || '').replace(/[<>]/g, '').replace(INVISIBLE_RE, '').slice(0, 120).trim();
     if (!t) return;
     if (!chatLimit() || t === lastChat) { socket.emit('msg', { text: 'Çok hızlı yazıyorsun' }); return; }
     lastChat = t;
-    const msg = { i: player.id, n: player.name, t: player.team, m: t, tm: isTeam ? 1 : 0 };
+    const msg = { i: player.id, n: player.name, t: player.team, m: profanity(t).clean, tm: isTeam ? 1 : 0 };
     // dead players / spectators only reach other dead players / spectators while a round is live
     const ghost = !player.alive && room.phase === 'live' && !room.mode.respawn;
     const targets = isTeam ? room.teamSockets(player.team, player.id) : [...room.players.values()].filter((q) => q.socket && q.id !== player.id).map((q) => q.socket);

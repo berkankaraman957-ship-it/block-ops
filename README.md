@@ -154,7 +154,7 @@ Snapshot'lar `volatile` gönderilir (geç kalan paket bekletilmez — UDP benzer
 
 ### Sunucuyu yayına alma
 ```
-PORT=3000 CORS_ORIGIN="capacitor://localhost,https://localhost,https://oyun.alanadin.com" npm start
+PORT=3000 CORS_ORIGIN="https://oyun.alanadin.com" npm start   # bu site ve mobil uygulamalar zaten izinli
 ```
 Önüne Nginx/Caddy ile **HTTPS + WSS** koy (iOS/Android sadece güvenli bağlantıya izin verir). `GET /health` izleme için hazır.
 

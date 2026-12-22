@@ -37,7 +37,7 @@ try {
   }
   if (!client) throw new Error('client-dist not found');
 }
-catch (e) { console.error('socket.io bulunamadı — önce "npm install" çalıştırın.'); process.exit(1); }
+catch { console.error('socket.io bulunamadı — önce "npm install" çalıştırın.'); process.exit(1); }
 fs.copyFileSync(client, path.join(OUT, 'vendor', 'socket.io.min.js'));
 fs.writeFileSync(path.join(OUT, 'config.js'),
   `window.BLOCKOPS_CONFIG = { serverUrl: ${JSON.stringify(serverUrl)} };\n`);

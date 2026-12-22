@@ -193,7 +193,7 @@ export class Sfx {
     if (this.amb) {
       const old = this.amb;
       old.gain.gain.setTargetAtTime(0.0001, c.currentTime, 0.4);
-      setTimeout(() => { old.nodes.forEach((n) => { try { n.stop ? n.stop() : n.disconnect(); } catch (e) { /* ignore */ } }); clearInterval(old.timer); }, 2000);
+      setTimeout(() => { old.nodes.forEach((n) => { try { n.stop ? n.stop() : n.disconnect(); } catch { /* ignore */ } }); clearInterval(old.timer); }, 2000);
       this.amb = null;
     }
     if (!theme) return;

@@ -86,11 +86,13 @@
    */
   const GG_LADDER = ['krait', 'sentinel', 'hornet', 'mauler', 'viper', 'ranger', 'hc50', 'vex', 'p9', 'knife'];
   const DUEL_SETS = [['krait', 'p9'], ['sentinel', 'p12'], ['ranger', 'hc50'], ['breacher', 'p9'], ['hornet', 'vex'], ['longshot', 'p12'], [null, 'hc50']];
+  /** MR3 overtime: blocks of 6 rounds (sides swap after 3), $10,000 each half; after MAX blocks still level → draw */
+  const OVERTIME = Object.freeze({ rounds: 6, money: 10000, max: 5 });
   const MODES = {
-    comp: { id: 'comp', label: 'REKABETÇİ', icon: '💣', desc: '5v5 · bomba kur / imha et · ekonomi · ilk 13 raunt kazanır (12-12 berabere)',
-      bomb: true, buy: true, win: 13, maxRounds: 24, half: 12, perTeam: 5 },
+    comp: { id: 'comp', label: 'REKABETÇİ', icon: '💣', desc: '5v5 · bomba kur / imha et · ekonomi · ilk 13 raunt kazanır · 12-12 olursa 3+3 raunt uzatma',
+      bomb: true, buy: true, win: 13, maxRounds: 24, half: 12, perTeam: 5, ot: OVERTIME },
     ranked: { id: 'ranked', label: 'DERECELİ', icon: '🏆', desc: 'Rekabetçi kurallar · kazan → rütbe puanı, kaybet / çık → puan kaybı',
-      bomb: true, buy: true, win: 13, maxRounds: 24, half: 12, perTeam: 5, ranked: true },
+      bomb: true, buy: true, win: 13, maxRounds: 24, half: 12, perTeam: 5, ranked: true, ot: OVERTIME },
     dm: { id: 'dm', label: 'ÖLÜM MAÇI', icon: '☠', desc: 'Takım ölüm maçı · anında yeniden doğ · bütün silahlar bedava · 50 leş',
       respawn: true, freeBuy: true, killLimit: 50, timeLimit: 480, perTeam: 5 },
     gungame: { id: 'gungame', label: 'SİLAH OYUNU', icon: '🔫', desc: 'Her leşte yeni silah · ' + GG_LADDER.length + '. silah bıçak · ilk bitiren kazanır',

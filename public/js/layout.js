@@ -7,8 +7,8 @@ const KEY = 'blockops.layout';
 export const TOUCH_BUTTONS = ['tFire', 'tFire2', 'tJump', 'tCrouch', 'tReload', 'tUse', 'tScope', 'tSwitch', 'tNade', 'tDrop', 'tChat', 'tMic', 'tBuy', 'tScore', 'tMenu'];
 const LABEL = { tFire: 'Ateş', tFire2: 'Ateş 2', tJump: 'Zıpla', tCrouch: 'Eğil', tReload: 'Şarjör', tUse: 'Kur/Çöz/Al', tScope: 'Dürbün', tSwitch: 'Silah', tNade: 'Bomba', tDrop: 'Silahı at', tChat: 'Sohbet', tMic: 'Mikrofon', tBuy: 'Market', tScore: 'Skor', tMenu: 'Menü' };
 
-function load() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; } }
-function save(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+function load() { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } }
+function save(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* ignore */ } }
 
 export class LayoutEditor {
   constructor(game) {

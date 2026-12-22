@@ -593,3 +593,12 @@ button.mini { padding: 4px 9px; font-size: 10.5px; }
 /* profile / store / settings / friends: readable cards over the bright 3-D backdrop */
 #menu:not([data-tab="play"]) .menu-main { background: linear-gradient(90deg, rgba(8, 11, 16, .92) 0, rgba(8, 11, 16, .86) 75%, rgba(8, 11, 16, .55) 100%); }
 a[href="privacy.html"] { color: var(--acc); }
+
+/* key binding list */
+.keys.binds > div { display: flex; align-items: center; gap: 10px; }
+#btnResetBinds { margin-top: 10px; }
+.keys.binds button.bind { text-transform: uppercase; min-width: 74px; font: 800 13px var(--font); padding: 5px 10px; border-radius: 6px; background: var(--bg2, #151b24);
+  color: #fff; border: 1px solid var(--line); cursor: pointer; }
+.keys.binds button.bind:hover { border-color: var(--acc); }
+.keys.binds button.bind.wait { border-color: var(--acc); color: var(--acc); animation: blinkb 1s infinite; }
+@keyframes blinkb { 50% { opacity: .45; } }

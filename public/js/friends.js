@@ -6,8 +6,8 @@
 const $ = (id) => document.getElementById(id);
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-function load(key, def) { try { return JSON.parse(localStorage.getItem(key)) || def; } catch (e) { return def; } }
-function save(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+function load(key, def) { try { return JSON.parse(localStorage.getItem(key)) || def; } catch { return def; } }
+function save(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* ignore */ } }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export class Friends {
@@ -15,7 +15,7 @@ export class Friends {
     this.g = game;
     let id = load('blockops.identity', null);
     const rand = (n, abc) => { const r = new Uint32Array(n); (window.crypto || window.msCrypto).getRandomValues(r); return Array.from(r, (x) => abc[x % abc.length]).join(''); };
-    if (!id || !id.code) { id = { code: rand(7, ALPHABET) }; try { localStorage.setItem('blockops.freshId', '1'); } catch (e) { /* ignore */ } }
+    if (!id || !id.code) { id = { code: rand(7, ALPHABET) }; try { localStorage.setItem('blockops.freshId', '1'); } catch { /* ignore */ } }
     // secret account token (never shown to others): makes the code a real, persistent account
     if (!id.token) { id.token = rand(32, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'); }
     save('blockops.identity', id);
@@ -33,10 +33,10 @@ export class Friends {
 
   connect(url) {
     if (typeof window.io !== 'function') return;
-    if (this.socket) { try { this.socket.disconnect(); } catch (e) { /* ignore */ } }
+    if (this.socket) { try { this.socket.disconnect(); } catch { /* ignore */ } }
     try {
       this.socket = window.io(url || undefined, { transports: ['websocket'], reconnection: true, reconnectionDelay: 3000, forceNew: true });
-    } catch (e) { return; }
+    } catch { return; }
     const s = this.socket;
     s.on('connect', () => { s.emit('hello', { code: this.code, token: this.token, name: this.myName , friends: this.list.map((f) => f.code) }); this.refresh(); if (this.g.account) this.g.account.auth(); });
     s.on('disconnect', () => { if (this.g.account) this.g.account.onDisconnect(); this.party = null; this.renderParty(); });
@@ -154,7 +154,7 @@ export class Friends {
     $('btnCopyCode').addEventListener('click', async () => {
       const text = `BLOCK OPS arkadaş kodum: ${this.code}`;
       try { await navigator.clipboard.writeText(this.code); $('btnCopyCode').textContent = 'KOPYALANDI ✓'; }
-      catch (e) { prompt('Kodun:', this.code); }
+      catch { prompt('Kodun:', this.code); }
       setTimeout(() => { $('btnCopyCode').textContent = 'KOPYALA'; }, 1500);
       if (navigator.share && this.g.isTouch) navigator.share({ text }).catch(() => {});
     });

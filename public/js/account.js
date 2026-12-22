@@ -10,8 +10,8 @@ const $ = (id) => document.getElementById(id);
 const C = window.COSMETICS;
 const S = window.SHARED;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-function load(key, def) { try { return JSON.parse(localStorage.getItem(key)) || def; } catch (e) { return def; } }
-function save(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+function load(key, def) { try { return JSON.parse(localStorage.getItem(key)) || def; } catch { return def; } }
+function save(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* ignore */ } }
 const MODE_LABEL = () => Object.fromEntries(Object.values(S.MODES).map((m) => [m.id, m.label]));
 const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 
@@ -42,7 +42,7 @@ export class Account {
     s.emit('auth', { code: this.code, token: this.token, name: this.g.settings.name || '' }, (res) => {
       if (res && res.ok) {
         this.online = true; this.err = '';
-        try { localStorage.removeItem('blockops.freshId'); } catch (e) { /* ignore */ }
+        try { localStorage.removeItem('blockops.freshId'); } catch { /* ignore */ }
         if (res.created) this.g.hud.centerMsg && setTimeout(() => this.toast(`🎁 Hoş geldin! Başlangıç hediyesi: <b>${C.COINS.NEW_ACCOUNT} Blok Coin</b>`), 1500);
         this.setProfile(res.profile);
         this.loadHistory();
@@ -50,7 +50,7 @@ export class Account {
         this.online = false;
         // brand-new device whose random code happens to be taken already: pick a fresh code once
         if (res && res.err === 'auth' && localStorage.getItem('blockops.freshId') && !sessionStorage.getItem('blockops.recoded')) {
-          try { sessionStorage.setItem('blockops.recoded', '1'); localStorage.removeItem('blockops.identity'); } catch (e) { /* ignore */ }
+          try { sessionStorage.setItem('blockops.recoded', '1'); localStorage.removeItem('blockops.identity'); } catch { /* ignore */ }
           location.reload();
           return;
         }
@@ -112,7 +112,7 @@ export class Account {
     const m = String(raw || '').trim().match(/^([A-Z0-9]{6,8})-([A-Za-z0-9]{16,64})$/i);
     if (!m) return 'Geçersiz anahtar. Biçim: KOD-UZUNANAHTAR';
     save('blockops.identity', { code: m[1].toUpperCase(), token: m[2] });
-    try { localStorage.removeItem('blockops.freshId'); } catch (e) { /* ignore */ }
+    try { localStorage.removeItem('blockops.freshId'); } catch { /* ignore */ }
     localStorage.removeItem('blockops.profile');
     location.reload();
     return null;
@@ -150,7 +150,7 @@ export class Account {
     }));
     $('btnShowKey').addEventListener('click', () => { $('keyBox').textContent = this.key(); $('keyBox').classList.remove('hidden'); $('btnCopyKey').classList.remove('hidden'); });
     $('btnCopyKey').addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(this.key()); $('btnCopyKey').textContent = 'KOPYALANDI ✓'; } catch (e) { prompt('Hesap anahtarın:', this.key()); }
+      try { await navigator.clipboard.writeText(this.key()); $('btnCopyKey').textContent = 'KOPYALANDI ✓'; } catch { prompt('Hesap anahtarın:', this.key()); }
       setTimeout(() => { $('btnCopyKey').textContent = 'KOPYALA'; }, 1500);
     });
     $('btnUseKey').addEventListener('click', () => { $('keyErr').textContent = this.useKey($('inKey').value) || ''; });

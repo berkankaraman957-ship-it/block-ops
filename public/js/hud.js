@@ -63,7 +63,10 @@ export class HUD {
     let info = PHASE_LABEL[st.phase] || '';
     if (st.phase === 'warmup') info = st.phaseEnd ? 'MAÇ BAŞLIYOR' : 'OYUNCU BEKLENİYOR';
     else if (M.respawn && st.phase === 'live') info = M.killLimit ? `${M.label} · ${M.killLimit} LEŞ` : `${M.label}`;
-    else if (st.round) info = `RAUNT ${st.round}/${M.maxRounds || S.CONFIG.ROUND.MAX_ROUNDS}`;
+    else if (st.round && M.ot && M.maxRounds && st.round > M.maxRounds) {
+      const R = M.ot.rounds, k = Math.ceil((st.round - M.maxRounds) / R);
+      info = `UZATMA ${k} · RAUNT ${st.round - M.maxRounds - (k - 1) * R}/${R}`;
+    } else if (st.round) info = `RAUNT ${st.round}/${M.maxRounds || S.CONFIG.ROUND.MAX_ROUNDS}`;
     this.set('roundInfo', info);
     const showGG = !!M.ladder && st.phase === 'live';
     this.toggle('ggBox', showGG);
@@ -131,7 +134,8 @@ export class HUD {
     this.toggle('crosshair', !st.scoped && st.showCrosshair);
     $('scope').classList.toggle('on', !!st.scoped);
     this.toggle('buyHint', !!(y && y.cb) && !this.buyOpen);
-    this.set('buyHint', M.freeBuy ? '<kbd>B</kbd> SİLAH SEÇ (BEDAVA)' : '<kbd>B</kbd> MARKET', 'html');
+    const bk = this.g && this.g.input ? this.g.input.keyOf('buy').replace(/[<>&]/g, '') : 'B';
+    this.set('buyHint', M.freeBuy ? `<kbd>${bk}</kbd> SİLAH SEÇ (BEDAVA)` : `<kbd>${bk}</kbd> MARKET`, 'html');
 
     let bs = '';
     if (st.bomb) {

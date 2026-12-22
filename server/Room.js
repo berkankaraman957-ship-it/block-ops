@@ -98,7 +98,7 @@ class Room {
   // PLAYER MANAGEMENT
   // -------------------------------------------------------------------------
   humanCount() { let n = 0; for (const p of this.players.values()) if (!p.isBot) n++; return n; }
-  teamCount(team) { let n = 0; for (const p of this.players.values()) if (p.team === team) n++; return n; }
+  teamCount(team) { let n = 0; for (const p of this.players.values()) if (p.team === team && !p.leaveAtRoundEnd) n++; return n; }
   aliveCount(team) { let n = 0; for (const p of this.players.values()) if (p.team === team && p.alive) n++; return n; }
 
   createPlayer(id, name, isBot, socket) {
@@ -153,8 +153,10 @@ class Room {
 
   kickBots() { for (const id of [...this.bots.keys()]) this.removePlayer(id); }
 
+  /** seats kept for players of this side who dropped and may still come back */
+  reserved(team) { let n = 0; if (this.leavers) for (const e of this.leavers.values()) if (e.p.lockedTeam === team) n++; return n; }
   autoTeam() {
-    const t = this.teamCount('T'), ct = this.teamCount('CT');
+    const t = this.teamCount('T') + this.reserved('T'), ct = this.teamCount('CT') + this.reserved('CT');
     if (t >= this.perTeam && ct >= this.perTeam) return 'SPEC';
     if (t === ct) return Math.random() < 0.5 ? 'T' : 'CT';
     return t < ct ? 'T' : 'CT';
@@ -162,9 +164,12 @@ class Room {
 
   assignTeam(p, team) {
     if (team !== 'T' && team !== 'CT') team = 'SPEC';
-    if (team !== 'SPEC' && p.team !== team && this.teamCount(team) >= this.perTeam) {
-      const bot = [...this.players.values()].find((q) => q.isBot && q.team === team);
-      if (bot) this.removePlayer(bot.id); else return false;
+    // a dropped player's seat counts as taken (except for that player coming back)
+    const held = p.restoring ? 0 : this.reserved(team);
+    if (team !== 'SPEC' && p.team !== team && this.teamCount(team) + held >= this.perTeam) {
+      const bot = [...this.players.values()].find((q) => q.isBot && q.team === team && !q.leaveAtRoundEnd);
+      if (!bot) return false;
+      this.retireBot(bot);
     }
     if (p.alive && this.phase !== 'warmup') this.killPlayer(p, null, 'suicide', false);
     p.team = team;
@@ -193,7 +198,7 @@ class Room {
     if (!this.matchRunning() || this.humanCount() === 0) return;
     for (const t of ['T', 'CT']) {
       const other = t === 'T' ? 'CT' : 'T';
-      if (this.teamCount(t) === 0 && this.teamCount(other) > 0) this.addBot(t);
+      if (this.teamCount(t) === 0 && this.teamCount(other) > 0) { const b = this.addBot(t); if (b) b.filler = true; }
     }
   }
   /** the side a player's result counts for (their locked side even if they went spectator) */
@@ -205,6 +210,11 @@ class Room {
   removePlayer(id) {
     const p = this.players.get(id);
     if (!p) return;
+    // leaving alive in a running round is a death (a quick disconnect / reconnect used to erase it and the enemy's kill)
+    if (p.alive && !p.isBot && this.matchRunning() && this.phase === 'live' && !this.mode.respawn) {
+      const k = p.lastAttacker && this.now() - p.lastAttackTime < 10000 ? this.players.get(p.lastAttacker) : null;
+      this.killPlayer(p, k && k !== p ? k : null, k ? 'suicide' : 'suicide', false);
+    }
     if (p.alive) this.dropBombIfCarrier(p);
     if (p.socket) p.socket.leave(this.id);
     // leaving a running match counts as an abandon (no rewards, rank penalty in ranked) — but only
@@ -215,6 +225,10 @@ class Room {
       this.leavers = this.leavers || new Map();
       const old = this.leavers.get(acct); if (old) clearTimeout(old.timer);
       p.socket = null;
+      p.leftAt = this.now();
+      // still alive (left between rounds, not killed above): their gear waits for them
+      p.boughtWeapons = p.alive ? JSON.parse(JSON.stringify(p.weapons)) : null;
+      if (!p.alive) { p.armor = 0; p.helmet = false; p.kit = false; }
       if (this.store && this.store.pin) this.store.pin(acct);   // keep the account loaded until it is settled
       this.leavers.set(acct, { p, timer: setTimeout(() => { if (this.leavers.get(acct) && this.leavers.get(acct).p === p) { this.leavers.delete(acct); this.recordFor(p, 'abandon'); this.unpinLeaver(acct); } }, REJOIN_GRACE) });
     }
@@ -225,6 +239,11 @@ class Room {
   }
 
   unpinLeaver(acct) { if (this.store && this.store.unpin) this.store.unpin(acct); }
+  /** take a bot out: right away, or — if it is alive in a running round — when the round ends */
+  retireBot(bot) {
+    if (bot.alive && this.phase === 'live' && !this.mode.respawn) bot.leaveAtRoundEnd = true;
+    else this.removePlayer(bot.id);
+  }
   /** a disconnected player of this match within the grace period? */
   hasLeaver(acct) { return !!(acct && this.leavers && this.leavers.has(acct)); }
   /** the account came back: same side, same match stats, no abandon */
@@ -233,11 +252,27 @@ class Room {
     if (!e) return false;
     clearTimeout(e.timer); this.leavers.delete(acct); this.unpinLeaver(acct);
     const o = e.p;
-    for (const k of ['kills', 'deaths', 'assists', 'mvps', 'damageDealt', 'headshots', 'roundsWon', 'objective', 'gg', 'level', 'matchJoinAt']) np[k] = o[k];
+    for (const k of ['kills', 'deaths', 'assists', 'mvps', 'damageDealt', 'headshots', 'roundsWon', 'objective', 'gg', 'level', 'matchJoinAt', 'dmLoad']) np[k] = o[k];
     np.lockedTeam = o.lockedTeam;
+    // the bot that stood in for them goes again
+    const filler = [...this.players.values()].find((q) => q.isBot && q.filler && q.team === o.lockedTeam && !q.leaveAtRoundEnd);
+    if (filler) this.retireBot(filler);
+    np.restoring = true;
+    const placed = this.assignTeam(np, o.lockedTeam);
+    if (!placed) {
+      // their seat was given to someone else meanwhile: that newcomer gives it back
+      const late = [...this.players.values()].find((q) => !q.isBot && q !== np && q.team === o.lockedTeam && q.matchJoinAt > (o.leftAt || 0));
+      if (late) { late.lockedTeam = null; this.assignTeam(late, 'SPEC'); if (late.socket) late.socket.emit('msg', { text: 'Asıl oyuncu geri döndü, izleyiciye alındın' }); }
+      if (!this.assignTeam(np, o.lockedTeam)) {
+        // no way back onto their side: they watch, and this match counts as neither win nor loss for them
+        this.assignTeam(np, 'SPEC'); np.forceDraw = true;
+      }
+    }
+    np.restoring = false;
     np.money = o.money;
-    this.assignTeam(np, o.lockedTeam);
-    np.money = o.money;
+    // the gear they paid for comes back with them (only between rounds: no respawn mid-round)
+    np.armor = o.armor; np.helmet = o.helmet; np.kit = o.kit;
+    if (o.boughtWeapons) { np.weapons = o.boughtWeapons; np.keepGear = true; }
     return true;
   }
   /** everyone still in the grace period is recorded as having abandoned (match over / room closing) */
@@ -382,6 +417,8 @@ class Room {
       const fw = WEAPONS[item];
       if (fw && !fw.melee && !fw.grenade && fw.team && fw.team !== p.team) return reply(false, 'Bu silah karşı takıma ait');
       if (fw && !fw.melee && !fw.grenade) {
+        const cur = p.weapons[fw.slot];
+        if (cur && cur.id === item) return reply(false, 'Bu silah zaten elinde');
         p.dmLoad[fw.slot] = item;
         p.weapons[fw.slot] = { id: item, ammo: fw.mag, reserve: fw.reserve };
         this.switchSlot(p, fw.slot, true);
@@ -494,8 +531,11 @@ class Room {
     // (the old "80 % of the interval" rule let every gun fire 25 % faster forever)
     // kept on the weapon itself, so switching away and back can't reset it;
     // a shot may come up to 15 % early (jitter), but idle time never banks extra shots
-    if (now < (ws.nextShot || 0) - interval * 0.15) return;
-    ws.nextShot = Math.max(now, ws.nextShot || 0) + interval;
+    // per player and weapon TYPE: re-buying / swapping for a fresh copy can't reset it either
+    p.nextShotBy = p.nextShotBy || Object.create(null);
+    const ns = p.nextShotBy[w.id] || 0;
+    if (now < ns - interval * 0.15) return;
+    p.nextShotBy[w.id] = Math.max(now, ns) + interval;
     if (!w.melee) {
       if (ws.ammo <= 0) return;
       ws.ammo--;
@@ -515,10 +555,11 @@ class Room {
     const eye = [p.x, p.y + S.eyeHeight(p), p.z];
     // lag compensation window from the latency the SERVER measured (not what the client claims):
     // half the round trip + interpolation buffer + this connection's jitter
-    let rtt = p.srvRtt == null ? 150 : p.srvRtt;
-    const inLag = Math.min(p.inLagCur == null ? Infinity : p.inLagCur, p.inLagPrev == null ? Infinity : p.inLagPrev);
-    if (inLag < rtt) rtt = inLag;   // a cheat must now fake both measurements, and the cap stays 250 ms
-    const maxBack = Math.min(CONFIG.MAX_REWIND_MS, rtt / 2 + 120 + (p.srvJit || 0) * 3 + 40);
+    // the smaller of: ping-ack round trip, and the input stream's own echo of our snapshots.
+    // No echo (old / modified client) counts as 150 ms; jitter adds at most 40 ms
+    const inLag = p.inLagCur == null ? 150 : Math.min(p.inLagCur, p.inLagPrev == null ? Infinity : p.inLagPrev);
+    const rtt = Math.min(p.srvRtt == null ? 150 : p.srvRtt, inLag);
+    const maxBack = Math.min(CONFIG.MAX_REWIND_MS, rtt / 2 + 120 + Math.min(40, (p.srvJit || 0) * 3) + 40);
     const rewindT = finite(msg.t) ? S.clamp(msg.t, now - maxBack, now) : now;
     const summary = { dealt: 0, head: false, killed: false, victims: new Set() };
     const ends = [];
@@ -968,7 +1009,7 @@ class Room {
     this.pendingBlocks = [];
     this.nades = [];
     this.smokes = [];
-    this.drops = [];
+    this.drops = []; this.dropKnown = null; this.dropListCache = null;
     this.fires = [];
     this.nav = S.buildNav(this.world);
     this.navVersion++;
@@ -1031,6 +1072,7 @@ class Room {
   }
 
   startRound() {
+    for (const q of [...this.players.values()]) if (q.leaveAtRoundEnd) this.removePlayer(q.id);
     this.round++;
     this.visMemo = null;
     this.resetWorld();
@@ -1043,12 +1085,13 @@ class Room {
       p.roundKills = 0; p.roundDmg = 0;
       if (p.team !== 'T' && p.team !== 'CT') continue;
       if (M.loadout) { this.giveDefaults(p); p.needsDefaults = false; }
-      else if (!p.alive || p.needsDefaults) {
+      else if ((!p.alive && !p.keepGear) || p.needsDefaults) {
         const keepMoney = p.money;
         this.giveDefaults(p);
         p.money = keepMoney;
         p.needsDefaults = false;
       }
+      p.keepGear = false;
       this.spawn(p, p.team === 'T' ? ti++ : ci++);
       // every round starts with full magazines and full reserve ammo
       for (const slot of [1, 2]) {
@@ -1141,6 +1184,12 @@ class Room {
       p.alive = false;
       this.giveDefaults(p);
     }
+    for (const e of (this.leavers || new Map()).values()) {   // the ones away right now swap too
+      const q = e.p;
+      if (q.team === 'T') q.team = 'CT'; else if (q.team === 'CT') q.team = 'T';
+      if (q.lockedTeam) q.lockedTeam = q.lockedTeam === 'T' ? 'CT' : 'T';
+      q.money = money; q.boughtWeapons = null; q.armor = 0; q.helmet = false; q.kit = false;
+    }
     this.score = { T: this.score.CT, CT: this.score.T };
     this.lossStreak = { T: 0, CT: 0 };
     this.io.to(this.id).emit('half', { sc: this.score, ot: this.otBlock || 0 });
@@ -1161,6 +1210,7 @@ class Room {
         this.otBlock = into / R + 1;
         if (this.otBlock > M.ot.max) { this.endMatch('DRAW', null); return; }
         for (const p of this.players.values()) { p.money = M.ot.money; p.alive = false; this.giveDefaults(p); }
+        for (const e of (this.leavers || new Map()).values()) { e.p.money = M.ot.money; e.p.boughtWeapons = null; e.p.armor = 0; e.p.helmet = false; e.p.kit = false; }
         this.lossStreak = { T: 0, CT: 0 };
         this.io.to(this.id).emit('overtime', { n: this.otBlock, sc: this.score });
         this.broadcastMsg(`UZATMA ${this.otBlock} — ilk ${this.winTarget(total + 1)} raunda ulaşan kazanır · herkese $${M.ot.money}`);
@@ -1198,11 +1248,12 @@ class Room {
     for (const p of this.players.values()) {
       const team = this.resultTeam(p);
       if (p.isBot || !p.acct || p.recorded || !team) continue;
-      let result = winner === 'DRAW' ? 'draw' : winner === team ? 'win' : 'loss';
+      let result = winner === 'DRAW' || p.forceDraw ? 'draw' : winner === team ? 'win' : 'loss';
       // joined for less than half the match: neither the win nor the loss is really theirs
       if (this.matchStartAt != null && p.matchJoinAt != null && p.matchJoinAt > this.matchStartAt && (now - p.matchJoinAt) / length < 0.5) result = 'draw';
       // a win needs a part in it: AFK while bots carry the match is no win (no damage, kill or bomb work)
-      if (result === 'win' && !(p.damageDealt > 0 || p.kills > 0 || p.mvps > 0 || p.objective)) result = 'draw';
+      p.contributed = p.damageDealt >= 100 || p.kills > 0 || !!p.objective;
+      if (result === 'win' && !p.contributed) result = 'draw';
       this.recordFor(p, result);
     }
   }
@@ -1219,7 +1270,7 @@ class Room {
     const res = this.store.recordMatch(p.acct, {
       result, mode: this.mode.id, ranked: !!this.mode.ranked, map: this.mapId,
       kills: Math.max(0, p.kills), deaths: p.deaths, assists: p.assists, hs: p.headshots, mvps: p.mvps, dmg: p.damageDealt,
-      roundsWon: p.roundsWon, score: [this.score[team] || 0, this.score[other] || 0]
+      roundsWon: p.contributed === false ? 0 : p.roundsWon, score: [this.score[team] || 0, this.score[other] || 0]
     });
     if (res && p.socket && result !== 'abandon') p.socket.emit('progress', res);
     if (res) { p.level = res.level; }
@@ -1286,7 +1337,9 @@ class Room {
             this.spawn(p, -1);
           }
         }
-        const ready = this.teamCount('T') > 0 && this.teamCount('CT') > 0;
+        // ranked fills both sides with bots at the start, so one human is enough there
+        const ready = this.mode.ranked ? this.humanCount() > 0 && (this.teamCount('T') > 0 || this.teamCount('CT') > 0)
+          : this.teamCount('T') > 0 && this.teamCount('CT') > 0;
         if (!ready) { this.phaseEnd = 0; break; }
         if (!this.phaseEnd) this.phaseEnd = now + R.WARMUP * 1000;
         if (now >= this.phaseEnd) this.startMatch();
@@ -1534,14 +1587,38 @@ class Room {
   /** can `team` know about grenade g? its own always; an enemy one once a living teammate is near it or sees it */
   nadeSeenBy(team, g, now) {
     if (g.team === team) return true;
+    return this.posSeenBy(team, g.x, g.y, g.z, now);
+  }
+  /** is a point within 30 m of, or in plain sight of, a living member of `team`? */
+  posSeenBy(team, x, y, z, now) {
     for (const q of this.players.values()) {
       if (!q.alive || q.team !== team) continue;
-      const dx = q.x - g.x, dz = q.z - g.z;
+      const dx = q.x - x, dz = q.z - z;
       if (dx * dx + dz * dz < 900) return true;
-      const eye = [q.x, q.y + 1.6, q.z], at = [g.x, g.y, g.z];
+      const eye = [q.x, q.y + 1.6, q.z], at = [x, y + 0.2, z];
       if (S.lineClear(this.world, eye, at) && !S.smokeBlocks(this.smokes, eye, at, now)) return true;
     }
     return false;
+  }
+  /**
+   * Weapons on the ground as one team knows them: a drop shows up once someone of that team could see
+   * it, and one picked up out of their sight stays on their list until they look at the spot again
+   * (otherwise drops and pick-ups behind walls gave enemies away). Rechecked every 3 ticks.
+   */
+  dropsFor(team, now) {
+    this.dropKnown = this.dropKnown || { T: new Map(), CT: new Map() };
+    const known = this.dropKnown[team];
+    if (this.tickCount % 3 === 0 || !this.dropListCache || !this.dropListCache[team]) {
+      const live = new Map(this.drops.map((d) => [d.id, d]));
+      for (const d of this.drops) {
+        const row = [d.id, d.wid, r2(d.x), r2(d.y), r2(d.z), r2(d.yaw), d.sk || ''];
+        if (known.has(d.id) || this.phase !== 'live' || this.posSeenBy(team, d.x, d.y, d.z, now)) known.set(d.id, row);
+      }
+      for (const [id, row] of known) if (!live.has(id) && (this.phase !== 'live' || this.posSeenBy(team, row[2], row[3], row[4], now))) known.delete(id);
+      this.dropListCache = this.dropListCache || {};
+      this.dropListCache[team] = [...known.values()];
+    }
+    return this.dropListCache[team];
   }
   /** send to every human socket; spectators get it SPEC_DELAY late during rounds, like their snapshots */
   emitFiltered(ev, msg, allow) {
@@ -1649,35 +1726,37 @@ class Room {
     // grenades in flight: own team's always, enemy ones only once seen (their spawn point is the thrower's eye)
     const nadesFor = { SPEC: this.nades.map((g) => [g.id, g.type, r2(g.x), r2(g.y), r2(g.z)]) };
     for (const team of ['T', 'CT']) nadesFor[team] = this.nades.filter((g) => this.nadeSeenBy(team, g, now)).map((g) => [g.id, g.type, r2(g.x), r2(g.y), r2(g.z)]);
-    // spectators see everyone, but 2.5 s late during live rounds: a ghosting spectator on voice
-    // chat must not be a free real-time radar for one side
-    const all = [...rows.values()];
-    let specRows = all;
-    if (this.phase === 'live' || this.phase === 'freeze') {
-      this.specBuf = this.specBuf || [];
-      this.specBuf.push({ t: now, rows: all, g: nadesFor.SPEC });
-      while (this.specBuf.length > 1 && now - this.specBuf[1].t >= SPEC_DELAY) this.specBuf.shift();
-      const old = this.specBuf[0];   // ≈ SPEC_DELAY old (the buffer fills during freeze time)
-      specRows = old.rows;
-      nadesFor.SPEC = old.g;
-    } else this.specBuf = null;
-    const base = {
-      t: now, ph: this.phase, pe: this.phaseEnd, rd: this.round, sc: this.score, be: this.buyEnd
-    };
-    if (this.drops.length) base.d = this.drops.map((d) => [d.id, d.wid, r2(d.x), r2(d.y), r2(d.z), r2(d.yaw), d.sk || '']);
-    if (this.fires.length) base.f = this.fires.map((f) => [f.id, r2(f.x), f.y, r2(f.z), f.t0]);
-    if (this.smokes.length) base.sm = this.smokes.map((s) => [s.id, r2(s.x), r2(s.y), r2(s.z), s.t0]);
     const sendRoster = this.tickCount % 15 === 1;
     const rosterFor = {}, bombFor = {};
     for (const team of ['T', 'CT', 'SPEC']) {
       bombFor[team] = this.bombPublic(now, team);
       if (sendRoster) rosterFor[team] = this.roster(team);
     }
+    const dropsFor = { T: this.dropsFor('T', now), CT: this.dropsFor('CT', now),
+      SPEC: this.drops.map((d) => [d.id, d.wid, r2(d.x), r2(d.y), r2(d.z), r2(d.yaw), d.sk || '']) };
+    // spectators see everyone, but 2.5 s late during live rounds: a ghosting spectator on voice
+    // chat must not be a free real-time radar for one side (players, grenades, bomb, drops)
+    const all = [...rows.values()];
+    let specRows = all;
+    if (this.phase === 'live' || this.phase === 'freeze') {
+      this.specBuf = this.specBuf || [];
+      this.specBuf.push({ t: now, rows: all, g: nadesFor.SPEC, b: bombFor.SPEC, d: dropsFor.SPEC });
+      while (this.specBuf.length > 1 && now - this.specBuf[1].t >= SPEC_DELAY) this.specBuf.shift();
+      const old = this.specBuf[0];   // ≈ SPEC_DELAY old (the buffer fills during freeze time)
+      specRows = old.rows;
+      nadesFor.SPEC = old.g; bombFor.SPEC = old.b; dropsFor.SPEC = old.d;
+    } else this.specBuf = null;
+    const base = {
+      t: now, ph: this.phase, pe: this.phaseEnd, rd: this.round, sc: this.score, be: this.buyEnd
+    };
+    if (this.fires.length) base.f = this.fires.map((f) => [f.id, r2(f.x), f.y, r2(f.z), f.t0]);
+    if (this.smokes.length) base.sm = this.smokes.map((s) => [s.id, r2(s.x), r2(s.y), r2(s.z), s.t0]);
     for (const p of this.players.values()) {
       if (!p.socket) continue;
       const team = p.team === 'T' || p.team === 'CT' ? p.team : 'SPEC';
       const msg = Object.assign({}, base, { p: team === 'SPEC' ? specRows : teamRows[team], b: bombFor[team], y: this.youState(p, now) });
       if (nadesFor[team].length) msg.g = nadesFor[team];
+      if (dropsFor[team].length) msg.d = dropsFor[team];
       if (sendRoster) msg.r = rosterFor[team];
       p.socket.volatile.emit('snap', msg);
     }

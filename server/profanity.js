@@ -17,19 +17,26 @@ const TERMS = [
   ['götveren', 'start'], ['götos', 'start'], ['ibne', 'start'], ['pezevenk', 'start'], ['kahpe', 'start'], ['yavsak', 'start'],
   ['gavat', 'start'], ['pust', 'word'], ['kaltak', 'start'], ['surtuk', 'start'], ['dalyarak', 'start'], ['taşşak', 'start'], ['tassak', 'start'],
   ['ananı', 'word'], ['anani', 'word'], ['ananin', 'word'], ['bacini', 'word'], ['siksok', 'any'],
-  // English
+  // correct Turkish spellings with dotless ı (the 'sik' family stays dotted: "sıkı", "sıkıştım" are fine words)
+  ['amına', 'start'], ['amcık', 'start'], ['ananın', 'word'], ['bacını', 'word'], ['götün', 'word'], ['orospı', 'start'],
+  ['taşak', 'start'], ['tasak', 'start'], ['amınakoy', 'any'],
+  // English (from here on: an 'i' also matches 'ı', which is what an uppercase I becomes)
   ['fuck', 'any'], ['fck', 'word'], ['fuk', 'word'], ['shit', 'start'], ['bitch', 'start'], ['cunt', 'start'], ['whore', 'start'],
   ['slut', 'start'], ['asshole', 'start'], ['dick', 'word'], ['dickhead', 'start'], ['pussy', 'start'], ['nigger', 'start'],
   ['nigga', 'start'], ['faggot', 'start'], ['fag', 'word'], ['retard', 'start'], ['motherfucker', 'start'], ['bastard', 'start']
 ];
 
 // ı and ö stay distinct: "sıkı / sıkıştım" (tight / stuck) are not "sik…", English "got" is not "göt"
-const TR = { 'İ': 'i', 'ş': 's', 'Ş': 's', 'ğ': 'g', 'Ğ': 'g', 'ü': 'u', 'Ü': 'u', 'Ö': 'ö', 'Ç': 'ç', 'â': 'a', 'î': 'i', 'û': 'u' };
+// Turkish case rule: I ↔ ı, İ ↔ i (so "SIKIŞTIM" is "sıkıştım", not "sik…")
+const TR = { 'I': 'ı', 'İ': 'i', 'ş': 's', 'Ş': 's', 'ğ': 'g', 'Ğ': 'g', 'ü': 'u', 'Ü': 'u', 'Ö': 'ö', 'Ç': 'ç', 'â': 'a', 'î': 'i', 'û': 'u' };
 const KEEP = new Set(['ı', 'ö', 'ç']);   // 'ç' too: English "pic" is not "piç"
 const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', 8: 'b', '@': 'a', $: 's', '!': 'i', '€': 'e' };
 // Cyrillic / Greek look-alikes → Latin
 const HOMO = {
   'а': 'a', 'в': 'b', 'е': 'e', 'ё': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x', 'і': 'i', 'ї': 'i', 'ј': 'j', 'ѕ': 's', 'ԛ': 'q', 'ԝ': 'w',
+  // small capitals (ꜰᴜᴄᴋ, ʙɪᴛᴄʜ)
+  'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ꜰ': 'f', 'ɢ': 'g', 'ʜ': 'h', 'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm',
+  'ɴ': 'n', 'ᴏ': 'o', 'ᴘ': 'p', 'ʀ': 'r', 'ꜱ': 's', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z',
   'α': 'a', 'β': 'b', 'ε': 'e', 'η': 'n', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x', 'ς': 's', 'σ': 's', 'μ': 'u'
 };
 const L = 'a-zıöç';                 // what counts as a letter for word boundaries
@@ -38,7 +45,9 @@ const IS_L = new RegExp(`[${L}0-9]`);
 const ALLOW = new Set(['shiitake', 'shiitakes', 'scunthorpe', 'cocktail', 'sikke', 'sikkeler', 'amca', 'amcam', 'amcan']);
 
 /** normalise one character → '' (dropped, e.g. a combining accent) or 1+ plain characters */
+const IGNORABLE = /[\p{Default_Ignorable_Code_Point}\u{1D173}-\u{1D17A}\u{E0000}-\u{E007F}]/u;
 function normChar(c) {
+  if (IGNORABLE.test(c)) return '';   // invisible characters slipped into a word
   if (KEEP.has(c)) return c;
   if (TR[c]) return TR[c];
   let l = c.toLowerCase();
@@ -50,11 +59,13 @@ function normChar(c) {
   return HOMO[l] || l;
 }
 
+const FIRST_EN = TERMS.findIndex(([w]) => w === 'fuck');
 function compile() {
-  return TERMS.map(([w, where]) => {
+  return TERMS.map(([w, where], ti) => {
     const n = [...w].map(normChar).join('');
+    const en = ti >= FIRST_EN;
     // letters may be stretched ("orrospu", "fuuuck")
-    const body = [...n].map((ch) => `${ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}+`).join('');
+    const body = [...n].map((ch) => (en && ch === 'i' ? '[iı]+' : `${ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}+`)).join('');
     const src = where === 'word' ? `(^|[^${L}])(${body})(?![${L}])` : where === 'start' ? `(^|[^${L}])(${body}[${L}]*)` : `()([${L}]*${body}[${L}]*)`;
     return new RegExp(src, 'g');
   });
@@ -78,6 +89,26 @@ function glueSpaced(t) {
   const isL = (c) => c !== undefined && IS_L.test(c);
   let i = 0;
   while (i < t.length) {
+    // short pieces: "gö t", "a mk" (2+ pieces of at most 2 letters, 3+ letters in all)
+    if (isL(t[i]) && !isL(t[i - 1])) {
+      const pieces = []; let j = i;
+      for (;;) {
+        let k = j; while (isL(t[k])) k++;
+        const len = k - j;
+        if (len < 1 || len > 2) break;
+        pieces.push([j, k]);
+        let q = k; while (SEP.has(t[q])) q++;
+        if (q - k < 1 || q - k > 2 || !isL(t[q])) break;
+        j = q;
+      }
+      const letters = pieces.reduce((n, [a, b]) => n + b - a, 0);
+      if (pieces.length >= 2 && letters >= 3 && pieces.some(([a, b]) => b - a === 2)) {
+        out.push(' '); idx.push(-1);
+        for (const [a, b] of pieces) for (let x = a; x < b; x++) { out.push(t[x]); idx.push(x); }
+        out.push(' '); idx.push(-1);
+        i = pieces[pieces.length - 1][1]; continue;
+      }
+    }
     if (isL(t[i]) && !isL(t[i - 1]) && !isL(t[i + 1])) {
       const run = [i]; let j = i + 1;
       while (SEP.has(t[j])) {
@@ -120,7 +151,8 @@ function scan(text, onHit) {
 
 /** Returns {clean, flagged}; offending source characters are replaced by * */
 function filter(text) {
-  const src = String(text || '');
+  // NFC first: "o" + combining diaeresis is shown as "ö" and must be checked as "ö"
+  const src = (typeof text === 'string' ? text : '').normalize('NFC');
   const chars = [...src];
   const norm = normalise(chars);
   const mask = new Array(chars.length).fill(false);
@@ -139,4 +171,12 @@ function filter(text) {
   return { clean: chars.map((c, i) => (mask[i] && c.trim() ? '*' : c)).join(''), flagged: true };
 }
 
-module.exports = { filter };
+/** letters as a reader sees them (homoglyphs, small caps, accents folded; digits stay digits unless leet) */
+function plain(text, leet) {
+  return [...(typeof text === 'string' ? text : '').normalize('NFC')].map((c) => {
+    if (!leet && /[0-9@$!€]/.test(c)) return c;
+    return normChar(c);
+  }).join('');
+}
+
+module.exports = { filter, plain };

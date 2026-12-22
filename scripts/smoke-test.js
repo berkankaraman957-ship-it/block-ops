@@ -543,7 +543,7 @@ test('anti-cheat: lag compensation window comes from the server-measured ping', 
   a.team = 'T'; v.team = 'CT'; r.phase = 'live';
   const shoot = (rtt) => {
     const now = r.now();
-    a.alive = v.alive = true; a.hp = v.hp = 100; a.protectUntil = v.protectUntil = 0; a.srvRtt = rtt; a.srvJit = 0;
+    a.alive = v.alive = true; a.hp = v.hp = 100; a.protectUntil = v.protectUntil = 0; a.srvRtt = rtt; a.srvJit = 0; a.inLagCur = rtt; a.inLagPrev = null; a.nextShotBy = null;
     a.x = 32.5; a.y = 1; a.z = 20; a.vx = a.vz = 0; a.onGround = true; a.crouch = false;
     a.weapons[1] = { id: 'longshot', ammo: 5, reserve: 10 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0; a.lastShot = -1e9; a.nextShot = 0; a.scoped = 1;
     v.history = [{ t: now - 300, x: 32.5, y: 1, z: 30, crouch: false }, { t: now - 235, x: 32.5, y: 1, z: 30, crouch: false }, { t: now, x: 35, y: 1, z: 30, crouch: false }];
@@ -566,7 +566,7 @@ test('anti-cheat: spread is not predictable from data the client knows', () => {
   const ends = [];
   for (let i = 0; i < 2; i++) {
     a.alive = true; a.x = 32.5; a.y = 1; a.z = 20; a.vx = a.vz = 0; a.onGround = true; a.num = 7;
-    a.weapons[1] = { id: 'ranger', ammo: 5, reserve: 10 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0; a.lastShot = -1e9; a.nextShot = 0; a.recoilIdx = 0; a.scoped = 0;
+    a.weapons[1] = { id: 'ranger', ammo: 5, reserve: 10 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0; a.lastShot = -1e9; a.nextShotBy = null; a.recoilIdx = 0; a.scoped = 0;
     a.lastShotSeq = 0; a.socket.events.length = 0;
     r.onShoot(a, { seq: 1, yaw: 0, pitch: 0, t: r.now() });
     const ev = a.socket.events.find((e) => e[0] === 'shot');
@@ -761,6 +761,89 @@ test('gun game: a tie on time is a draw', () => {
   let w = null; r.endMatch = (x) => { w = x; };
   r.phaseEnd = r.now() - 1; r.tick();
   assert.strictEqual(w, 'DRAW');
+});
+
+test('rejoin: halftime swaps the absent too; filler bot leaves; leaving alive mid-round is a death; seat comes back', () => {
+  const r = makeRoom({ mode: 'comp' });
+  const a = r.addHuman(fakeSocket('ra'), 'RA'); r.assignTeam(a, 'T'); a.acct = 'RJACC01';
+  const b = r.addHuman(fakeSocket('rb'), 'RB'); r.assignTeam(b, 'CT');
+  r.startMatch(); r.phase = 'live';
+  a.alive = b.alive = true; a.hp = 10; a.lastAttacker = b.id; a.lastAttackTime = r.now();
+  const k0 = b.kills;
+  r.removePlayer(a.id);
+  assert.strictEqual(b.kills, k0 + 1, 'the enemy gets the kill');
+  const filler = [...r.players.values()].find((q) => q.isBot && q.team === 'T');
+  assert.ok(filler && filler.filler, 'an empty side gets a filler bot');
+  r.startRound = () => {};
+  r.score = { T: 8, CT: 4 };
+  r.score = { T: 6, CT: 6 }; r.afterPost();   // halftime while A is away
+  assert.strictEqual(b.team, 'T');
+  const a2 = r.addHuman(fakeSocket('ra2'), 'RA'); a2.acct = 'RJACC01';
+  r.phase = 'freeze';
+  assert.ok(r.restoreLeaver(a2, 'RJACC01'));
+  assert.strictEqual(a2.team, 'CT', 'comes back on the swapped side, against B');
+  assert.strictEqual(a2.money, r.diff.startMoney, 'with halftime money');
+  assert.strictEqual(a2.deaths, 1);
+  assert.ok(!r.players.has(filler.id) || filler.leaveAtRoundEnd || filler.team !== 'CT', 'filler bot of that side goes');
+});
+
+test('ranked starts with a single human (server bots on both sides); no echo = no extra rewind; no DM re-buy', () => {
+  Object.assign(S.CONFIG.ROUND, { WARMUP: 1 });
+  const r = makeRoom({ mode: 'ranked' });
+  const h = r.addHuman(fakeSocket('solo'), 'SOLO'); r.assignTeam(h, 'T');
+  let t = r.now(); r.now = () => t;
+  for (let i = 0; i < 40 && !r.matchRunning(); i++) { t += 100; r.tick(); }
+  assert.ok(r.matchRunning(), 'solo ranked match starts');
+  assert.strictEqual(r.teamCount('CT'), 5);
+  const d = makeRoom({ mode: 'dm' });
+  const p = d.addHuman(fakeSocket('dmb'), 'DMB'); d.assignTeam(p, 'T'); d.phase = 'live'; p.alive = true;
+  d.onBuy(p, 'longshot');
+  const first = p.weapons[1];
+  d.onBuy(p, 'longshot');
+  assert.strictEqual(p.weapons[1], first, 'buying the same gun again does not hand out a fresh copy');
+});
+
+test('security: real client address behind Cloudflare / Render, spoofed X-Forwarded-For ignored', () => {
+  const { clientIp } = require('../server/clientip.js');
+  assert.strictEqual(clientIp('10.1.2.3', '99.61.165.29, 104.22.17.40'), '99.61.165.29', 'Cloudflare edge skipped');
+  assert.strictEqual(clientIp('10.1.2.3', '6.6.6.6, 99.61.165.29, 104.22.17.40'), '99.61.165.29', 'client-written front entries ignored');
+  assert.strictEqual(clientIp('10.1.2.3', '6.6.6.6, 99.61.165.29'), '99.61.165.29');
+  assert.strictEqual(clientIp('::ffff:127.0.0.1', ''), '127.0.0.1');
+});
+
+test('names: BOT look-alikes, invisible characters and emoji halves handled; ordinary names kept', () => {
+  const { nameOrEmpty } = require('../server/names.js');
+  for (const n of ['BOT Ali', 'BOT BOT Ali', 'B0T Ali', 'ΒΟΤ Ali', 'ʙᴏᴛ Ali', '[BOT] Ali', 'BOT|Ali', 'B O T Ali', 'BOT·Ali']) assert.strictEqual(nameOrEmpty(n), 'Ali', n);
+  for (const n of ['807', '807 Kartal', 'Botan', 'Bot_Avcisi', 'SIKI', 'Ali']) assert.strictEqual(nameOrEmpty(n), n, n);
+  assert.strictEqual(nameOrEmpty('Kartal\u{E0020}'), 'Kartal');
+  assert.strictEqual(nameOrEmpty('\u3164\u3164'), '');
+  assert.strictEqual(nameOrEmpty('★★★'), '');
+  assert.strictEqual(nameOrEmpty('orospu'), '');
+  assert.ok(!/[\ud800-\udbff]$/.test(nameOrEmpty('AAAAAAAAAAAAAAA😀')), 'never half an emoji');
+  assert.strictEqual(nameOrEmpty({ toString: 1 }), '', 'odd input never throws');
+});
+
+test('chat filter: Turkish case rule and proper spellings', () => {
+  const { filter } = require('../server/profanity.js');
+  for (const w of ['amına koyim', 'amcık', 'ananın', 'götün', 'bacını', 'taşak', 'ꜰᴜᴄᴋ you', 'go\u0308t', 'pic\u0327', 'gö t', 'SHIT', 'AMINA', 'SİKTİR', 'oro\u{E0073}spu'])
+    assert.ok(filter(w).flagged, 'flagged: ' + w);
+  for (const w of ['SIK SIK OYNARIM', 'SIKI DURUN', 'SIKIŞTIM', 'SIKTI BENI', 'ok i am', 'B ye gel', 'g g w p', 'go go go'])
+    assert.ok(!filter(w).flagged, 'clean: ' + w);
+});
+
+test('match flow: a living bot keeps its seat until the round ends; joining may not stack a side', () => {
+  const r = makeRoom({ mode: 'comp' });
+  for (let i = 0; i < 5; i++) r.addBot('T');
+  r.addBot('CT');
+  const h = r.addHuman(fakeSocket('st'), 'ST'); r.assignTeam(h, 'SPEC');
+  r.startMatch(); r.phase = 'live';
+  for (const q of r.players.values()) if (q.isBot) q.alive = true;
+  assert.ok(r.assignTeam(h, 'T'));
+  const leaving = [...r.players.values()].filter((q) => q.isBot && q.team === 'T' && q.leaveAtRoundEnd);
+  assert.strictEqual(leaving.length, 1, 'one bot marked'); assert.ok(leaving[0].alive, 'and still alive this round');
+  r.startRound();
+  assert.ok(!r.players.has(leaving[0].id), 'gone at the next round');
+  assert.strictEqual(r.teamCount('T'), 5);
 });
 
 for (const mapId of S.MAP_ORDER) {

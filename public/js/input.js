@@ -39,10 +39,14 @@ export const ACTIONS = [
 const BINDS_KEY = 'blockops.binds';
 
 // the keyboard's own layout (Chrome): shows Ğ/Ü/Ş on a Turkish Q keyboard instead of [ ] ;
-let layoutMap = null;
+let layoutMap = null, layoutTr = false;
 export function loadLayoutMap(done) {
   try {
-    if (navigator.keyboard && navigator.keyboard.getLayoutMap) navigator.keyboard.getLayoutMap().then((m) => { layoutMap = m; if (done) done(); }).catch(() => {});
+    if (navigator.keyboard && navigator.keyboard.getLayoutMap) navigator.keyboard.getLayoutMap().then((m) => {
+      layoutMap = m;
+      layoutTr = [...m.values()].includes('ı');   // Turkish layout: the "i" key is labelled İ
+      if (done) done();
+    }).catch(() => {});
   } catch { /* ignore */ }
 }
 /** the key bound to an action, as saved (usable before an Input exists, e.g. on the splash screen) */
@@ -55,7 +59,7 @@ export function savedKey(id) {
 /** readable key name: KeyW → W, Digit1 → 1, ControlLeft → Ctrl … (punctuation defaults: Turkish Q) */
 export function keyLabel(code) {
   if (!code) return '—';
-  if ((code.startsWith('Key') || !/^(Digit|Numpad|F\d|Arrow|Shift|Control|Alt|Meta|Space|Tab|Enter)/.test(code)) && layoutMap && layoutMap.get(code)) return layoutMap.get(code).toLocaleUpperCase('tr');   // real keycap letter when the browser tells us
+  if ((code.startsWith('Key') || !/^(Digit|Numpad|F\d|Arrow|Shift|Control|Alt|Meta|Space|Tab|Enter)/.test(code)) && layoutMap && layoutMap.get(code)) return layoutMap.get(code).toLocaleUpperCase(layoutTr ? 'tr' : 'en');   // real keycap letter when the browser tells us
   if (code.startsWith('Key')) return code.slice(3);
   if (code.startsWith('Digit')) return code.slice(5);
   if (code.startsWith('Numpad')) return 'Num ' + code.slice(6);
@@ -104,6 +108,14 @@ export class Input {
   loadBinds() {
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(BINDS_KEY)) || {}; } catch { saved = {}; }
+    // v3.3 saved the whole table, so crouch stayed on its old default Ctrl (Ctrl+W closes the tab)
+    try {
+      if (localStorage.getItem(BINDS_KEY + 'V') !== '2') {
+        if (saved.crouch === 'ControlLeft') delete saved.crouch;
+        localStorage.setItem(BINDS_KEY + 'V', '2');
+        localStorage.setItem(BINDS_KEY, JSON.stringify(saved));
+      }
+    } catch { /* ignore */ }
     this.binds = {};
     for (const a of ACTIONS) this.binds[a.id] = typeof saved[a.id] === 'string' && saved[a.id] !== 'Escape' ? saved[a.id] : a.key;
     this.rebuildBinds();
@@ -120,13 +132,22 @@ export class Input {
     for (const a of ACTIONS) if (a.id !== id && this.binds[a.id] === code) { this.binds[a.id] = this.binds[id]; swapped = a.id; }
     this.binds[id] = code;
     this.rebuildBinds();
-    try { localStorage.setItem(BINDS_KEY, JSON.stringify(this.binds)); } catch { /* ignore */ }
+    // only what differs from the defaults is saved, so a later change of a default reaches everyone
+    const diff = {};
+    for (const a of ACTIONS) if (this.binds[a.id] !== a.key) diff[a.id] = this.binds[a.id];
+    try { localStorage.setItem(BINDS_KEY, JSON.stringify(diff)); } catch { /* ignore */ }
     return swapped;
   }
   resetBinds() { try { localStorage.removeItem(BINDS_KEY); } catch { /* ignore */ } this.loadBinds(); }
   keyOf(id) { return keyLabel(this.binds[id]); }
-  startCapture(cb, onCancel) { this.cancelCapture(); this.capture = cb; this.captureAt = performance.now(); this.onCaptureCancel = onCancel || null; }
+  startCapture(cb, onCancel) {
+    this.cancelCapture();
+    this.capture = (code) => { clearTimeout(this.captureT); cb(code); };
+    this.captureAt = performance.now(); this.onCaptureCancel = onCancel || null;
+    this.captureT = setTimeout(() => this.cancelCapture(), 8000);   // the button stops waiting visibly too
+  }
   cancelCapture() {
+    clearTimeout(this.captureT);
     if (!this.capture) return;
     this.capture = null;
     const f = this.onCaptureCancel; this.onCaptureCancel = null;

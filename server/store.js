@@ -130,14 +130,17 @@ class FileBackend {
   }
   flush() {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      try {
-        fs.mkdirSync(path.dirname(this.file), { recursive: true });
-        const tmp = this.file + '.' + process.pid + '.tmp';
-        fs.writeFileSync(tmp, JSON.stringify(this.db));
-        fs.renameSync(tmp, this.file);
-      } catch (e) { console.warn('[store] yazılamadı:', e.message); }
-    }, 500);
+    this.timer = setTimeout(() => this.flushNow(), 500);
+  }
+  /** write now (also on shutdown: the 500 ms debounce used to lose the last changes) */
+  flushNow() {
+    clearTimeout(this.timer); this.timer = null;
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      const tmp = this.file + '.' + process.pid + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(this.db));
+      fs.renameSync(tmp, this.file);
+    } catch (e) { console.warn('[store] yazılamadı:', e.message); }
   }
   async load(code) { const p = this.db.players[code]; return p ? JSON.parse(JSON.stringify(p)) : null; }
   async create(p) { if (this.db.players[p.id]) { const x = new Error('exists'); x.exists = true; throw x; } return this.save(p); }
@@ -199,7 +202,12 @@ class Store {
   async get(code) {
     if (this.cache.has(code)) return this.cache.get(code);
     if (this.loading.has(code)) return this.loading.get(code);
+    // codes that do not exist are remembered for a minute: random codes must not each cost a DB request
+    this.missing = this.missing || new Map();
+    const miss = this.missing.get(code);
+    if (miss && Date.now() - miss < 60000) return null;
     const pr = this.backend.load(code).then((p) => {
+      if (!p) { if (this.missing.size > 50000) this.missing.clear(); this.missing.set(code, Date.now()); }
       if (p) {
         p.stats = Object.assign(emptyStats(), p.stats || {});
         sanitizeProfile(p);
@@ -234,8 +242,8 @@ class Store {
 
   /** Log in or create. Returns {ok, profile} or {ok:false, err} */
   async auth(code, token, name, canCreate) {
-    code = String(code || '').toUpperCase();
-    token = String(token || '');
+    code = (typeof code === 'string' ? code : '').toUpperCase();
+    token = (typeof token === 'string' ? token : '');
     if (!CODE_RE.test(code) || !TOKEN_RE.test(token)) return { ok: false, err: 'bad' };
     let p;
     try { p = await this.get(code); }
@@ -247,6 +255,7 @@ class Store {
       if (canCreate && !canCreate()) return { ok: false, err: 'limit' };
       p = newProfile(code, h, name);
       this.cache.set(code, p);
+      if (this.missing) this.missing.delete(code);
       try { await (this.backend.create ? this.backend.create(p) : this.backend.save(p)); }
       catch (e) {
         if (e.exists) {   // the row exists after all (the load raced or lied): never overwrite it
@@ -316,6 +325,7 @@ class Store {
    *   kills, deaths, assists, hs, mvps, dmg, roundsWon, score:[my,their]}
    */
   recordMatch(code, m) {
+    if (this.histCache) this.histCache.delete(code);
     const p = this.cache.get(code);
     if (!p) return null;
     const X = C.XP, K = C.COINS;
@@ -352,13 +362,23 @@ class Store {
   }
 
   async history(code, n) {
-    try { return await this.backend.history(code, Math.min(20, n || 10)); }
+    n = Math.min(20, n || 10);
+    // short cache: the profile screen asks often and every ask was a DB request (dropped on a new match)
+    this.histCache = this.histCache || new Map();
+    const c = this.histCache.get(code);
+    if (c && Date.now() - c.t < 15000 && c.n >= n) return c.list.slice(0, n);
+    try {
+      const list = await this.backend.history(code, n);
+      if (this.histCache.size > 5000) this.histCache.clear();
+      this.histCache.set(code, { t: Date.now(), n, list });
+      return list;
+    }
     catch (e) { console.warn('[store] geçmiş okunamadı', e.message); return []; }
   }
 
   report(r) {
     const row = {
-      reporter: String(r.reporter || '').slice(0, 16), target: String(r.target || '').slice(0, 16), target_name: String(r.targetName || '').slice(0, 24),
+      reporter: String(r.reporter || '').slice(0, 64), target: String(r.target || '').slice(0, 16), target_name: String(r.targetName || '').slice(0, 24),
       reason: String(r.reason || '').slice(0, 40), room: String(r.room || '').slice(0, 12)
     };
     return this.backend.addReport(row).catch((e) => console.warn('[store] şikayet yazılamadı', e.message));
@@ -392,7 +412,7 @@ class Store {
     return true;
   }
 
-  async close() { clearInterval(this.saveTimer); await this.flushDirty(); }
+  async close() { clearInterval(this.saveTimer); await this.flushDirty(); if (this.backend.flushNow) this.backend.flushNow(); }
 }
 
 module.exports = { Store, publicView, sha };

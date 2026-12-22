@@ -6,20 +6,20 @@
 ```
 npm install
 npm start              # http://localhost:3000
-npm test               # 55 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, uzatma, hesaplar, adil oyun, güvenlik, her haritada tam bot maçı)
+npm test               # 61 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, uzatma, hesaplar, adil oyun, güvenlik, her haritada tam bot maçı)
 npm run lint           # ESLint
 ```
 Sunucu Node 20+ ister; mobil derleme (Capacitor 8) için Node 22+ gerekir.
 ```
 ```
 
-### v3.4.0 — ikinci denetim turu (4 uzman ajan, 35 bulgu, hepsi kapatıldı)
+### v3.4.0 — ikinci ve üçüncü denetim turu (7 uzman ajan, 66 bulgu, hepsi kapatıldı)
 - **Yeni:** tuş atama (Kontroller sekmesi; çakışan tuşlar yer değiştirir, varsayılana dönülebilir), gerçek **MR3 uzatma** (12-12 → 3+3 raunt, $10.000, ilk 16 kazanır), isim/sohbet küfür filtresi (TR/EN, leet, homoglif, aralıklı harf), maçtan düşen oyuncu 75 sn içinde **aynı maça kaldığı yerden döner**, maç sonu ekranında KAPAT.
-- **Güvenlik:** reddedilen girişin bıraktığı başıboş odalar temizleniyor, `X-Forwarded-For` sahteciliği ile IP limitleri aşılamıyor (`TRUSTED_PROXY_HOPS`), Origin izin listesi (`server/origin.js`), raporlar yeniden bağlanınca sıfırlanmıyor.
+- **Güvenlik:** reddedilen girişin bıraktığı başıboş odalar temizleniyor, `X-Forwarded-For` sahteciliği ile IP limitleri aşılamıyor (başlık sondan, Cloudflare ve iç ağ adresleri atlanarak okunur; `TRUST_PROXY`), Origin izin listesi (`server/origin.js`), raporlar yeniden bağlanınca sıfırlanmıyor.
 - **Hile:** keskin nişancıda çift atış kapandı, gecikme telafisi en fazla 250 ms ve girdi akışından da ölçülüyor, bomba ve yerdeki C4 düşmana sızmıyor, duvar arkasından imha/alma yok, kurarken/imha ederken ateş yok, izleyici 2,5 sn gecikmeli, molotof hasarı atanın yerini vermiyor, atış sesleri sadece yakına.
 - **Ödüller:** dereceli maçta oyuncu bot ekleyip atamaz (sunucu iki tarafı eşit doldurur), katkısız (AFK) galibiyet berabere sayılır, başlamış dereceli maça kodla girilemez, hiç taraf seçmeyen izleyiciye terk yazılmaz.
 - **Arayüz:** varsayılan eğilme C (Ctrl+W sekmeyi kapatıyordu) ve maç sırasında sayfadan çıkış onayı, tüm tuş ipuçları atanan tuşu gösterir, Türkçe Q tuş adları, harita kartları klavyeyle seçilir, izleme sırası düzgün, telefonda Kontroller sekmesi dokunmatik bilgisiyle açılır, anlaşılır bağlantı hatası.
-- 55 otomatik test, ESLint kuralları, `package-lock.json` ve `npm ci`.
+- 61 otomatik test, ESLint kuralları, `package-lock.json` ve `npm ci`.
 
 ### v3.3.0 — güvenlik denetimi (11 uzman ajan, 58 bulgu)
 - **Kritik:** mağaza/market "toString/constructor" açığı (bedava kaplama, sınırsız para), URL'deki `%00` ile sunucu çökmesi, dev bakış açısıyla sonsuz döngü, önceden hesaplanabilen mermi sapması, oda seli — hepsi kapatıldı.

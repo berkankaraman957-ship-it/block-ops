@@ -463,6 +463,7 @@ class Game {
 
   bindUI() {
     $('btnEndClose').addEventListener('click', () => this.closeEnd());
+    if (isTouch) $('btnEndClose').textContent = 'KAPAT';
     this.renderBinds();
     loadLayoutMap(() => this.renderBinds());
     // a pending key wait ends with any click elsewhere or when the window loses focus
@@ -782,6 +783,8 @@ class Game {
     n.on('half', () => this.hud.big('DEVRE ARASI', 'Takımlar taraf değiştiriyor', '', 4000));
     n.on('overtime', (m) => this.hud.big('UZATMA ' + ((m && m.n) || ''), 'Berabere! 3+3 raunt · herkese $10000', '', 4000));
     n.on('over', (m) => {
+      if (this.hud.buyOpen) this.toggleBuy(false);
+      if (this.chatOpen) this.closeChat();
       this.killcam = null;
       this.endOpen = true;
       this.input.releaseLock();
@@ -1734,7 +1737,7 @@ const Splash = {
   t0: performance.now(), done: false, pct: 4,
   tips: (isTouch ? [
     'Bombayı kurmak için bölgede E butonuna basılı tut',
-    'Yerdeki silahın yanına gelince AL butonuna dokun',
+    'Yerdeki silahın yanına gelince E butonuna dokun',
     'Sesli sohbet: 🎤 butonuna basılı tutarak takımınla konuş',
     'Joystick\'i az itersen sessiz yürürsün, düşmanlar ayak sesini duymaz'
   ] : [

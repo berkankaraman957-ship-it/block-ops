@@ -40,6 +40,7 @@ export class Account {
     const s = this.socket;
     if (!s || !s.connected) return;
     s.emit('auth', { code: this.code, token: this.token, name: this.g.settings.name || '' }, (res) => {
+      if (res && res.nameRejected && !this.nameWarned) { this.nameWarned = true; setTimeout(() => this.toast('Seçtiğin isim kabul edilmedi (uygunsuz ya da okunamıyor) — Ayarlar\'dan başka bir isim seç'), 800); }
       if (res && res.ok) {
         this.online = true; this.err = '';
         try { localStorage.removeItem('blockops.freshId'); } catch { /* ignore */ }
@@ -167,7 +168,7 @@ export class Account {
     $('playerCard').classList.toggle('hidden', !p);
     if (!p) return;
     $('pcLevel').textContent = p.level;
-    $('pcName').textContent = this.g.settings.name || p.name || 'Oyuncu';
+    $('pcName').textContent = (this.nameWarned ? p.name : this.g.settings.name || p.name) || 'Oyuncu';
     $('pcXp').style.width = Math.round(100 * p.into / p.need) + '%';
     $('pcSub').innerHTML = `<span style="color:${p.rank.color}">${p.rank.icon} ${esc(p.rank.name)}</span> · ${p.rank_points} RP`;
     $('pcCoins').textContent = '◆ ' + p.coins.toLocaleString('tr-TR');
@@ -184,7 +185,7 @@ export class Account {
     $('storeOffline').textContent = this.err || 'Sunucuya bağlanılıyor… (satın alma ve kuşanma için bağlantı gerekir)';
     if (!p) { $('profName').textContent = 'Hesap yükleniyor…'; return; }
     $('profLevel').textContent = p.level;
-    $('profName').textContent = this.g.settings.name || p.name || 'Oyuncu';
+    $('profName').textContent = (this.nameWarned ? p.name : this.g.settings.name || p.name) || 'Oyuncu';
     $('profXp').style.width = Math.round(100 * p.into / p.need) + '%';
     $('profXpText').textContent = `${p.into} / ${p.need} XP · toplam ${p.xp.toLocaleString('tr-TR')} XP`;
     const next = C.RANKS.find((r) => r.min > p.rank_points);

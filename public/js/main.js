@@ -17,6 +17,7 @@ import { Voice } from './voice.js';
 import { Friends } from './friends.js';
 import { LayoutEditor } from './layout.js';
 import { Account } from './account.js';
+import { buildScenery, SKIES } from './scenery.js';
 
 const S = window.SHARED;
 const { CONFIG, WEAPONS, BTN } = S;
@@ -271,8 +272,12 @@ class Game {
     this.mapId = mapId;
     const map = S.getMap(mapId);
     S.generateMap(this.world, mapId);
-    this.renderer.setTheme(map.theme);
-    this.renderer.fog = [map.theme.fog[0] * this.tier.fog, Math.min(200, map.theme.fog[1] * this.tier.fog)];
+    this.renderer.setTheme(Object.assign({}, map.theme, { sky: SKIES[mapId] }));
+    // the view reaches the horizon now (scenery outside the map): fog starts later and ends far out,
+    // which also keeps far players clear through a scope
+    this.renderer.fog = [map.theme.fog[0] * 1.5 * this.tier.fog, Math.min(300, map.theme.fog[1] * 2.0 * this.tier.fog)];
+    if (!this.sceneryBatch) this.sceneryBatch = new BoxBatch(this.renderer, 2048);
+    buildScenery(this.sceneryBatch, mapId, !this.tier.clouds);
     this.worldR.markAll();
     this.radarImg = WorldRenderer.topDownCanvas(this.world, map, 4, true);
     if (this.fx) { this.fx.particles = []; this.fx.decals = []; this.fx.tracers = []; }
@@ -979,10 +984,19 @@ class Game {
       if (!r) { r = { buf: [], avatar: new Avatar(p.t, acc), team: p.t, accent: acc, stepT: 0, deadAt: 0 }; this.remotes.set(p.i, r); }
       if (r.team !== p.t || r.accent !== acc) { r.avatar = new Avatar(p.t, acc); r.team = p.t; r.accent = acc; }
       r.buf.push(entry);
-      if (entry.a && r.buf.length > 1 && !r.buf[r.buf.length - 2].a) r.deathInfo = null;   // respawned
+      r.lastSeenT = m.t;
+      if (entry.a && r.buf.length > 1 && !r.buf[r.buf.length - 2].a && !r.buf[r.buf.length - 2].hidden) r.deathInfo = null;   // respawned
       while (r.buf.length > 2 && r.buf[1].t < m.t - 4500) r.buf.shift();   // 4.5 s kept for the killcam
     }
-    for (const id of [...this.remotes.keys()]) if (!seen.has(id)) this.remotes.delete(id);
+    // a player left out of this snapshot (out of sight) is hidden from that moment on the
+    // interpolation timeline — not deleted: deleting and re-creating made peeking enemies blink and
+    // restart their animation. Gone for good after 20 s (left the match).
+    for (const [id, r] of this.remotes) {
+      if (seen.has(id)) continue;
+      const last = r.buf[r.buf.length - 1];
+      if (last && !last.hidden) r.buf.push({ t: m.t, hidden: true });
+      if (m.t - (r.lastSeenT || 0) > 20000 || !this.hud.roster.some((p) => p.i === id) && m.t - (r.lastSeenT || 0) > 3000) this.remotes.delete(id);
+    }
   }
 
   moveOpts() {
@@ -1116,7 +1130,7 @@ class Game {
     }
     if (w.id === 'breacher') this.sfx.pump();
     if (!w.melee) {
-      this.fx.light(mz[0], mz[1], mz[2], 1.6, [1, 0.75, 0.4], 30);
+      this.fx.light(mz[0], mz[1], mz[2], 0.55, [1, 0.78, 0.45], 45);
       const right = this.cameraDir(1, 0, 0), up = this.cameraDir(0, 1, 0), fwd = this.cameraDir(0, 0, -1);
       if (w.id !== 'longshot') this.fx.shell(this.cameraPoint(0.14, -0.08, -0.35), right, up, fwd);
       this.fx.muzzleSmoke(mz);
@@ -1154,7 +1168,7 @@ class Game {
     }
     const w = WEAPONS[m.w];
     const ends = Array.isArray(m.e[0]) ? m.e : [m.e];
-    if (w && !w.melee) this.fx.light(origin[0], origin[1], origin[2], 1.4, [1, 0.75, 0.4], 30);
+    if (w && !w.melee) this.fx.light(origin[0], origin[1], origin[2], 0.5, [1, 0.78, 0.45], 45);
     ends.forEach((e, i) => {
       if (w && !w.melee && (ends.length === 1 || i % 2 === 0)) this.fx.tracer(origin, e, [1, 0.8, 0.45]);
       if (m.hp) {
@@ -1557,6 +1571,9 @@ class Game {
       if (buf[i].t <= renderT) { a = buf[i]; b = buf[i + 1] || buf[i]; break; }
     }
     if (renderT < buf[0].t) { a = b = buf[0]; }
+    // out of sight at this moment: not drawn (the avatar is kept for when they show up again)
+    if (a.hidden) { r.state = null; return; }
+    if (b.hidden) b = a;
     const f = b.t > a.t ? S.clamp((renderT - a.t) / (b.t - a.t), 0, 1) : 0;
     const st = {
       x: S.lerp(a.x, b.x, f), y: S.lerp(a.y, b.y, f), z: S.lerp(a.z, b.z, f),
@@ -1585,7 +1602,7 @@ class Game {
     const R = this.renderer;
     R.resize();
     const pos = this.camPos || [32, 20, 32];
-    M4.perspective(this.proj, (this.fov || 78) * S.DEG, R.aspect, 0.05, 220);
+    M4.perspective(this.proj, (this.fov || 78) * S.DEG, R.aspect, 0.05, 420);
     M4.compose(this.camWorld, pos[0], pos[1], pos[2], this.camPitch || 0, this.camYaw || 0, this.camRoll || 0, 1, 1, 1);
     M4.invertRigid(this.view, this.camWorld);
     M4.multiply(this.vp, this.proj, this.view);
@@ -1598,11 +1615,7 @@ class Game {
     // ---- dynamic boxes
     const O = this.opaque, A = this.alphaBatch, D = this.addBatch;
     O.clear(); A.clear(); D.clear();
-    // clouds + sun
-    if (this.perf.clouds) for (const c of this.clouds) {
-      c.x += dt * 0.6; if (c.x > 130) c.x = -70;
-      O.pushAABB(c.x, c.y, c.z, c.sx, 2, c.sz, 0.97, 0.98, 1, 1, 1);
-    }
+    R.clouds = !!this.perf.clouds;   // clouds are drawn by the sky shader now
     // grenades in flight (interpolated)
     const rt = this.renderT || 0;
     for (const v of this.nadesView.values()) {
@@ -1671,7 +1684,7 @@ class Game {
     }
 
     R.useBoxes(this.vp, pos);
-    R.setBlend('none'); O.draw(R);
+    R.setBlend('none'); if (this.sceneryBatch) this.sceneryBatch.draw(R); O.draw(R);
     R.setBlend('alpha'); A.draw(R);
     R.setBlend('add'); D.draw(R);
     R.setBlend('none');

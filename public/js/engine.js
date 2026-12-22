@@ -206,7 +206,8 @@ vec3 flashLight(vec3 wp, vec3 n) {
     float ndl = max(dot(n, normalize(d)), 0.0) * 0.7 + 0.3;
     acc += uLightCol[i] * uLights[i].w * ndl / (1.0 + dist2 * 0.35);
   }
-  return acc;
+  // a gentle warm glow, never a white-out: several shots at once used to strobe the whole screen
+  return min(acc, vec3(0.42));
 }`;
 
 const WORLD_VS = `#version 300 es
@@ -217,9 +218,11 @@ layout(location=3) in vec3 aNorm;
 uniform mat4 uVP;
 uniform vec3 uCam;
 uniform vec2 uFog;
-out vec3 vUV; out vec3 vCol; out float vFog; out vec3 vWP; out vec3 vN;
+${LIGHTS_GLSL}
+out vec3 vUV; out vec3 vCol; out float vFog;
 void main() {
-  vUV = aUV; vCol = aCol; vWP = aPos; vN = aNorm;
+  // muzzle-flash light per vertex, not per pixel: same look on voxel faces, a fraction of the GPU cost
+  vUV = aUV; vCol = aCol + flashLight(aPos, aNorm);
   float d = distance(aPos, uCam);
   vFog = clamp((d - uFog.x) / (uFog.y - uFog.x), 0.0, 1.0);
   gl_Position = uVP * vec4(aPos, 1.0);
@@ -227,15 +230,14 @@ void main() {
 const WORLD_FS = `#version 300 es
 precision mediump float;
 precision mediump sampler2DArray;
-in vec3 vUV; in vec3 vCol; in float vFog; in vec3 vWP; in vec3 vN;
+in vec3 vUV; in vec3 vCol; in float vFog;
 uniform sampler2DArray uTex;
 uniform vec3 uFogCol;
-${LIGHTS_GLSL}
 ${GRADE_GLSL}
 out vec4 o;
 void main() {
   vec3 t = texture(uTex, vUV).rgb;
-  vec3 c = grade(t * (vCol + flashLight(vWP, vN)));
+  vec3 c = grade(t * vCol);
   o = vec4(mix(c, uFogCol, vFog), 1.0);
 }`;
 
@@ -279,7 +281,7 @@ layout(location=0) in vec2 aPos;
 out vec2 vNdc;
 void main() { vNdc = aPos; gl_Position = vec4(aPos, 0.9999, 1.0); }`;
 const SKY_FS = `#version 300 es
-precision mediump float;
+precision highp float;
 in vec2 vNdc;
 uniform mat4 uInvVP;
 uniform vec3 uCam;
@@ -287,7 +289,44 @@ uniform vec3 uZenith;
 uniform vec3 uHorizon;
 uniform vec3 uSun;
 uniform vec3 uSunCol;
+uniform float uTime;
+uniform float uClouds;     // 0 = off (low quality), else cloud cover 0..1
+uniform int uStyle;        // horizon: 0 none, 1 mesas, 2 sea + port city, 3 snowy peaks, 4 hills + far towers, 5 night city
+uniform vec3 uFar;         // silhouette colour
 out vec4 o;
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+// silhouette height (radians above the horizon) for an azimuth, two layers: far (0) and near (1)
+float ridge(float a, int layer) {
+  float k = layer == 0 ? 1.0 : 2.3;
+  if (uStyle == 1) {   // desert mesas: flat tops, steep sides
+    float n = noise(vec2(a * 3.0 * k, float(layer) * 7.0));
+    return 0.012 + smoothstep(0.48, 0.56, n) * (0.05 + 0.03 * noise(vec2(a * 20.0, 3.0))) / k;
+  }
+  if (uStyle == 2) {   // sea, a far port skyline in one direction
+    float cell = floor(a * 60.0);
+    float city = smoothstep(0.3, 0.6, noise(vec2(a * 1.5, 9.0)));
+    return layer == 0 ? city * (0.006 + hash(vec2(cell, 1.0)) * 0.03) : 0.0;
+  }
+  if (uStyle == 3) {   // snowy peaks
+    float n = noise(vec2(a * 4.0 * k, float(layer))) * 0.65 + noise(vec2(a * 11.0 * k, 5.0)) * 0.35;
+    return 0.02 + n * 0.16 / k;
+  }
+  if (uStyle == 4) {   // rolling hills, a few far towers
+    float h = 0.015 + noise(vec2(a * 2.5 * k, float(layer) * 3.0)) * 0.06 / k;
+    float cell = floor(a * 30.0);
+    if (layer == 0 && hash(vec2(cell, 4.0)) > 0.93 && fract(a * 30.0) > 0.4 && fract(a * 30.0) < 0.6) h += 0.05;
+    return h;
+  }
+  if (uStyle == 5) {   // night city blocks
+    float cell = floor(a * (layer == 0 ? 70.0 : 32.0));
+    return 0.02 + hash(vec2(cell, float(layer))) * (layer == 0 ? 0.1 : 0.06);
+  }
+  return 0.0;
+}
 void main() {
   vec4 p = uInvVP * vec4(vNdc, 1.0, 1.0);
   vec3 d = normalize(p.xyz / p.w - uCam);
@@ -296,6 +335,35 @@ void main() {
   c = mix(c, uHorizon * 0.82, clamp(-h * 5.0, 0.0, 1.0));
   float sd = max(dot(d, uSun), 0.0);
   c += uSunCol * (pow(sd, 900.0) * 3.0 + pow(sd, 18.0) * 0.28 + pow(sd, 3.0) * 0.06);
+  // stars at night
+  if (uStyle == 5 && d.y > 0.04) {
+    vec2 sp = d.xz / (d.y + 0.3) * 140.0;
+    float st = hash(floor(sp));
+    if (st > 0.994) c += vec3(0.75, 0.78, 0.9) * (st - 0.994) * 160.0 * smoothstep(0.04, 0.2, d.y) * smoothstep(0.5, 0.0, length(fract(sp) - 0.5));
+  }
+  // drifting clouds on a high plane
+  if (uClouds > 0.0 && d.y > 0.0) {
+    vec2 uv = d.xz / (d.y + 0.12) * 0.9 + uTime * vec2(0.008, 0.003);
+    float n = noise(uv * 1.3) * 0.55 + noise(uv * 2.9 + 3.1) * 0.3 + noise(uv * 6.1 + 7.7) * 0.15;
+    float cov = smoothstep(0.62 - uClouds * 0.22, 0.9, n) * smoothstep(0.0, 0.18, d.y);
+    vec3 cc = mix(uHorizon * 1.05, vec3(1.0), 0.55) * (0.8 + 0.25 * pow(sd, 6.0)) + uSunCol * pow(sd, 12.0) * 0.25;
+    if (uStyle == 5) cc = uZenith * 2.2 + vec3(0.04, 0.03, 0.06);
+    c = mix(c, cc, cov * 0.88);
+  }
+  // distant horizon: two silhouette layers, the far one hazier
+  if (uStyle > 0 && d.y < 0.25) {
+    float a = atan(d.z, d.x);
+    float h0 = ridge(a, 0), h1 = ridge(a + 1.3, 1);
+    if (d.y < h0) {
+      vec3 far = mix(uFar, uHorizon, 0.55);
+      if (uStyle == 3) far = mix(far, vec3(0.95, 0.97, 1.0), smoothstep(h0 - 0.03, h0 - 0.005, d.y) * 0.8);   // snow caps
+      if (uStyle == 5) { vec2 w = floor(vec2(a * 900.0, d.y * 300.0)); if (hash(w) > 0.86) far += vec3(1.0, 0.8, 0.45) * 0.55; }
+      if (uStyle == 2 && h0 > 0.0) { vec2 w = floor(vec2(a * 700.0, d.y * 250.0)); if (hash(w) > 0.9) far += vec3(0.9, 0.85, 0.6) * 0.15; }
+      c = far;
+    }
+    if (d.y < h1) c = mix(uFar, uHorizon, 0.25);
+    if (uStyle == 2 && d.y < 0.0) c = mix(vec3(0.16, 0.3, 0.42), uHorizon, 0.35 + 0.08 * noise(vec2(a * 80.0, d.y * 400.0 + uTime)));   // sea
+  }
   o = vec4(c, 1.0);
 }`;
 
@@ -355,6 +423,7 @@ export class BoxBatch {
   grow() {
     const gl = this.gl;
     this.cap *= 2;
+    this.uploaded = -1;
     const nd = new Float32Array(this.cap * FLOATS_PER_INSTANCE);
     nd.set(this.data);
     this.data = nd;
@@ -363,7 +432,7 @@ export class BoxBatch {
     gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.DYNAMIC_DRAW);
     gl.bindVertexArray(null);
   }
-  clear() { this.count = 0; }
+  clear() { this.count = 0; this.uploaded = -1; }
   /** push parent * T(o) * S(s) */
   pushBox(pm, ox, oy, oz, sx, sy, sz, r, g, b, a, e) {
     if (this.count >= this.cap) this.grow();
@@ -413,7 +482,8 @@ export class BoxBatch {
     const gl = this.gl;
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.ibuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data, 0, this.count * FLOATS_PER_INSTANCE);
+    // a static batch (scenery) is uploaded once, not every frame
+    if (!this.isStatic || this.uploaded !== this.count) { gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data, 0, this.count * FLOATS_PER_INSTANCE); this.uploaded = this.count; }
     gl.drawElementsInstanced(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0, this.count);
     gl.bindVertexArray(null);
     renderer.stats.draws++;
@@ -493,6 +563,11 @@ export class Renderer {
     gl.uniform3fv(P.u.uHorizon, this.theme.horizon);
     gl.uniform3fv(P.u.uSun, this.sun);
     gl.uniform3fv(P.u.uSunCol, this.theme.sunColor || [1, 0.95, 0.8]);
+    const sky = this.theme.sky || {};
+    gl.uniform1f(P.u.uTime, performance.now() / 1000);
+    gl.uniform1f(P.u.uClouds, this.clouds === false ? 0 : (sky.clouds != null ? sky.clouds : 0.5));
+    gl.uniform1i(P.u.uStyle, sky.style || 0);
+    gl.uniform3fv(P.u.uFar, sky.far || [0.5, 0.5, 0.55]);
     gl.depthMask(false);
     gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(this.skyVao);

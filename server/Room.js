@@ -1039,7 +1039,8 @@ class Room {
     // ranked: the server, not the players, fills both sides to full strength with bots
     if (this.mode.ranked) for (const t of ['T', 'CT']) while (this.teamCount(t) < this.perTeam && this.addBot(t));
     this.round = 0;
-    this.matchStartAt = this.now();
+    const t0 = this.now();   // one timestamp: a player "joining" a millisecond after the start is no late joiner
+    this.matchStartAt = t0;
     this.recordedAccts = new Set();   // an account gets ONE result per match (reconnects, second sockets)
     this.score = { T: 0, CT: 0 }; this.otBlock = 0;
     this.lossStreak = { T: 0, CT: 0 };
@@ -1048,7 +1049,7 @@ class Room {
       p.kills = p.deaths = p.assists = p.mvps = p.damageDealt = p.headshots = 0;
       p.roundsWon = 0; p.objective = false; p.gg = 0; p.recorded = false; p.dmLoad = {};
       p.lockedTeam = p.team === 'T' || p.team === 'CT' ? p.team : null;
-      p.matchJoinAt = this.now();
+      p.matchJoinAt = t0;
       p.money = this.diff.startMoney;
       p.alive = false;
       this.giveDefaults(p);
@@ -1674,8 +1675,21 @@ class Room {
    * in the last 0.5 s. Outside live play everything is sent. Cost: ~2-3k cheap voxel rays/s per room.
    */
   visibleEnemies(team, now) {
-    const seen = new Set();
     if (this.phase !== 'live' && this.phase !== 'freeze') return null;   // null = everyone
+    // full re-check every other tick (≈66 ms); in between, the last answer plus anyone who just died
+    this.visCache = this.visCache || {};
+    const c = this.visCache[team];
+    if (c && c.tick === this.tickCount - 1 && c.round === this.round) {
+      c.tick = -1;   // next tick checks again
+      for (const q of this.players.values()) if (!q.alive && q.team !== team) c.set.add(q.id);
+      return c.set;
+    }
+    const seen = this.visibleEnemiesNow(team, now);
+    this.visCache[team] = { tick: this.tickCount, round: this.round, set: seen };
+    return seen;
+  }
+  visibleEnemiesNow(team, now) {
+    const seen = new Set();
     const mine = [], theirs = [];
     for (const q of this.players.values()) {
       if (q.team === team && q.alive) mine.push(q);
@@ -1685,16 +1699,29 @@ class Room {
     for (const e of theirs) {
       if (!e.alive) { seen.add(e.id); continue; }   // bodies lie where everyone saw them fall
       const key = team + e.id;
-      let vis = (memo.get(key) || 0) > now - 500;
-      const pts = [[e.x, e.y + S.eyeHeight(e), e.z], [e.x, e.y + 0.9, e.z], [e.x + e.vx * 0.25, e.y + 1.2, e.z + e.vz * 0.25]];
+      // seen within the last 0.9 s stays sent: a peek that is visible on the screen must not blink
+      let vis = (memo.get(key) || 0) > now - 900, fresh = false;
+      const eh = S.eyeHeight(e);
       for (let i = 0; i < mine.length && !vis; i++) {
         const m = mine[i];
-        const eye = [m.x, m.y + S.eyeHeight(m), m.z];
         const dx = e.x - m.x, dz = e.z - m.z;
-        if (dx * dx + dz * dz < 9) { vis = true; break; }
-        for (const pt of pts) if (S.lineClear(this.world, eye, pt) && !S.smokeBlocks(this.smokes, eye, pt, now)) { vis = true; break; }
-        if (vis) memo.set(key, now);
+        if (dx * dx + dz * dz < 9) { vis = fresh = true; break; }
+        // the whole body, not three points: head, shoulders on both sides (across the line of
+        // sight), hips, knees — plus where they will be a moment later
+        const len = Math.hypot(dx, dz) || 1, sx = -dz / len * 0.4, sz = dx / len * 0.4;
+        const px = e.x + e.vx * 0.25, pz = e.z + e.vz * 0.25;
+        const pts = [[e.x, e.y + eh + 0.15, e.z], [e.x + sx, e.y + eh - 0.25, e.z + sz], [e.x - sx, e.y + eh - 0.25, e.z - sz],
+          [e.x, e.y + 0.95, e.z], [e.x + sx, e.y + 0.45, e.z + sz], [e.x - sx, e.y + 0.45, e.z - sz], [px, e.y + 1.2, pz]];
+        // and from where the viewer's own eye can be: leaning a little either side or a step ahead
+        const mh = S.eyeHeight(m);
+        const eyes = [[m.x, m.y + mh, m.z], [m.x + sx * 0.8, m.y + mh, m.z + sz * 0.8], [m.x - sx * 0.8, m.y + mh, m.z - sz * 0.8],
+          [m.x + m.vx * 0.2, m.y + mh, m.z + m.vz * 0.2]];
+        for (const eye of eyes) {
+          for (const pt of pts) if (S.lineClear(this.world, eye, pt) && !S.smokeBlocks(this.smokes, eye, pt, now)) { vis = fresh = true; break; }
+          if (vis) break;
+        }
       }
+      if (fresh) memo.set(key, now);
       if (vis) seen.add(e.id);
     }
     return seen;

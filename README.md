@@ -13,6 +13,12 @@ Sunucu Node 20+ ister; mobil derleme (Capacitor 8) için Node 22+ gerekir.
 ```
 ```
 
+### v3.4.1 — görüntü ve akıcılık
+- **Yanıp sönen ekran:** namlu ışıkları çok güçlüydü (bot atışları dahil her atış duvarları beyaza yakıyordu); ışık yumuşatıldı ve üst sınır kondu.
+- **FPS:** namlu ışıkları artık piksel başına değil köşe başına hesaplanıyor (çatışmada ekran kartı yükü belirgin şekilde azaldı); bulutlar ayrı kutular yerine gökyüzü shader'ında.
+- **Dürbünde kaybolan rakipler:** sunucunun görüş kontrolü artık bütün vücudu (kafa, iki omuz, kalça, dizler) ve bakanın küçük yana kaymasını hesaba katıyor, 0,9 sn hafızalı; istemci görüşten çıkan rakibi silip yeniden yaratmıyor, gizleyip aynı karakterle geri getiriyor. Sis daha uzakta başlıyor, dürbünle uzaktaki oyuncu sise gömülmüyor.
+- **Gökyüzü ve dış mekan:** bulutlar, haritaya göre ufuk silueti (çöl kayalıkları, liman şehri ve deniz, karlı dağlar, tepeler, yıldızlı gece şehri) ve harita dışında tek çizimde çizilen çevre: çöl evleri/kaktüs/palmiye, liman vinçleri/konteynerler/gemiler, çam ormanı/kulübeler, uzak kale surları, neon gökdelenler.
+
 ### v3.4.0 — ikinci ve üçüncü denetim turu (7 uzman ajan, 66 bulgu, hepsi kapatıldı)
 - **Yeni:** tuş atama (Kontroller sekmesi; çakışan tuşlar yer değiştirir, varsayılana dönülebilir), gerçek **MR3 uzatma** (12-12 → 3+3 raunt, $10.000, ilk 16 kazanır), isim/sohbet küfür filtresi (TR/EN, leet, homoglif, aralıklı harf), maçtan düşen oyuncu 75 sn içinde **aynı maça kaldığı yerden döner**, maç sonu ekranında KAPAT.
 - **Güvenlik:** reddedilen girişin bıraktığı başıboş odalar temizleniyor, `X-Forwarded-For` sahteciliği ile IP limitleri aşılamıyor (başlık sondan, Cloudflare ve iç ağ adresleri atlanarak okunur; `TRUST_PROXY`), Origin izin listesi (`server/origin.js`), raporlar yeniden bağlanınca sıfırlanmıyor.

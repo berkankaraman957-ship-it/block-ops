@@ -483,8 +483,9 @@ test('fair play: no side switching mid-match; spectating does not dodge a loss',
     r.startMatch();
     assert.ok(r.matchRunning());
     assert.ok(r.teamLocked(a, 'CT'), 'cannot jump to the other side mid-match');
-    assert.ok(!r.teamLocked(a, 'SPEC') && !r.teamLocked(a, 'T'));
-    r.assignTeam(a, 'SPEC');
+    assert.ok(!r.teamLocked(a, 'T'));
+    assert.ok(r.teamLocked(a, 'SPEC'), 'no hiding in spectator mid-match');
+    r.assignTeam(a, 'SPEC');   // (e.g. a forced move) — the result still counts for the locked side
     assert.ok(r.teamLocked(a, 'CT'), 'spectator cannot then join the other side');
     r.score = { T: 3, CT: 13 };
     r.endMatch('CT', null);
@@ -502,6 +503,93 @@ test('store: concurrent first logins for one new code create a single account', 
     assert.strictEqual([x, y].filter((r) => r.created).length, 1, 'only one creation');
     const z = await st.auth('RACE123', 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', 'X');
     assert.ok(!z.ok, 'other token still rejected');
+    return st.close();
+  });
+});
+
+test('security: ids like "toString" / "constructor" never resolve (store, market, modes)', () => {
+  const st = tmpStore();
+  return st.auth('PROTO12', TOKEN, 'P').then(() => {
+    for (const id of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      assert.ok(!st.buySkin('PROTO12', id).ok, 'skin ' + id);
+      assert.ok(!st.buyAgent('PROTO12', id).ok, 'agent ' + id);
+    }
+    assert.strictEqual(st.cached('PROTO12').coins, 300, 'coins untouched');
+    assert.strictEqual(S.MODES.constructor, undefined);
+    assert.strictEqual(S.WEAPONS.toString, undefined);
+    const r = makeRoom({ mode: 'constructor' });
+    assert.strictEqual(r.mode.id, 'comp');
+    const p = r.addHuman(fakeSocket('m'), 'M'); r.assignTeam(p, 'T');
+    const before = p.money;
+    for (const id of ['constructor', 'toString', '__proto__']) r.onBuy(p, id);
+    assert.strictEqual(p.money, before, 'money unchanged and finite');
+    return st.close();
+  });
+});
+
+test('security: a huge yaw is handled instantly (used to hang the server)', () => {
+  const t = Date.now();
+  for (const v of [1e12, 1e17, 1e300, -1e300]) { const a = S.wrapAngle(v); assert.ok(a >= -Math.PI && a <= Math.PI); }
+  assert.ok(Date.now() - t < 50);
+  const r = makeRoom();
+  const p = r.addHuman(fakeSocket('y'), 'Y'); r.assignTeam(p, 'T');
+  r.onInputs(p, [{ s: 1, y: 1e15, p: 0, x: 0, z: 1, b: 0 }]);
+  assert.strictEqual(p.inputQueue.length, 0, 'absurd yaw rejected');
+});
+
+test('anti-cheat: lag compensation window comes from the server-measured ping', () => {
+  const r = makeRoom({ mode: 'dm' });
+  const a = r.addHuman(fakeSocket('att'), 'att'), v = r.addHuman(fakeSocket('vic'), 'vic');
+  a.team = 'T'; v.team = 'CT'; r.phase = 'live';
+  const shoot = (rtt) => {
+    const now = r.now();
+    a.alive = v.alive = true; a.hp = v.hp = 100; a.protectUntil = v.protectUntil = 0; a.srvRtt = rtt; a.srvJit = 0;
+    a.x = 32.5; a.y = 1; a.z = 20; a.vx = a.vz = 0; a.onGround = true; a.crouch = false;
+    a.weapons[1] = { id: 'longshot', ammo: 5, reserve: 10 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0; a.lastShot = -1e9; a.nextShot = 0; a.scoped = 1;
+    v.history = [{ t: now - 450, x: 32.5, y: 1, z: 30, crouch: false }, { t: now - 380, x: 32.5, y: 1, z: 30, crouch: false }, { t: now, x: 35, y: 1, z: 30, crouch: false }];
+    v.x = 35; v.y = 1; v.z = 30;
+    const eye = [a.x, a.y + S.eyeHeight(a), a.z];
+    const ang = aim(eye, [32.5, 2, 30]);
+    r.onShoot(a, { seq: ++a.lastShotSeq + 1, yaw: ang.yaw, pitch: ang.pitch, t: now - 400 });
+    return v.hp;
+  };
+  assert.strictEqual(shoot(2), 100, 'a 2 ms player cannot shoot where the enemy was 400 ms ago');
+  assert.ok(shoot(700) < 100, 'a genuinely laggy player still gets full compensation');
+});
+
+test('anti-cheat: spread is not predictable from data the client knows', () => {
+  const r = makeRoom({ mode: 'dm' });
+  const a = r.addHuman(fakeSocket('sp'), 'sp'); a.team = 'T'; r.phase = 'live';
+  const ends = [];
+  for (let i = 0; i < 2; i++) {
+    a.alive = true; a.x = 32.5; a.y = 1; a.z = 20; a.vx = a.vz = 0; a.onGround = true; a.num = 7;
+    a.weapons[1] = { id: 'ranger', ammo: 5, reserve: 10 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0; a.lastShot = -1e9; a.nextShot = 0; a.recoilIdx = 0; a.scoped = 0;
+    a.lastShotSeq = 0; a.socket.events.length = 0;
+    const io = r.io; let shot = null; r.io = { to: () => ({ emit: (e, d) => { if (e === 'shot') shot = d; } }) };
+    r.onShoot(a, { seq: 1, yaw: 0, pitch: 0, t: r.now() });
+    r.io = io; ends.push(JSON.stringify(shot && shot.e));
+  }
+  assert.notStrictEqual(ends[0], ends[1], 'same player number + same seq no longer give the same spread');
+});
+
+test('rewards: one account, one result per match; late joiners never inherit a win', () => {
+  const st = tmpStore();
+  return Promise.all([st.auth('ONEACC1', TOKEN, 'A'), st.auth('LATEJN1', TOKEN, 'L')]).then(() => {
+    const r = makeRoom({ store: st });
+    const a1 = r.addHuman(fakeSocket('a1'), 'A'); r.assignTeam(a1, 'T'); a1.acct = 'ONEACC1';
+    const a2 = r.addHuman(fakeSocket('a2'), 'A2'); r.assignTeam(a2, 'CT'); a2.acct = 'ONEACC1';
+    r.startMatch();
+    const late = r.addHuman(fakeSocket('l'), 'L'); late.acct = 'LATEJN1';
+    r.assignTeam(late, 'SPEC');
+    r.matchStartAt = r.now() - 600000;   // pretend the match has run for 10 minutes …
+    late.matchJoinAt = r.now() - 1000;    // … and the late player picked a side a second ago
+    late.lockedTeam = 'T'; r.assignTeam(late, 'T');
+    r.score = { T: 13, CT: 2 };
+    r.endMatch('T', null);
+    const prog = (s) => s.events.filter((e) => e[0] === 'progress');
+    assert.strictEqual(prog(a1.socket).length + prog(a2.socket).length, 1, 'only one socket of the account is rewarded');
+    assert.strictEqual(st.cached('ONEACC1').stats.matches, 1);
+    assert.strictEqual(prog(late.socket)[0][1].entry.r, 'draw', 'no free win for a late joiner');
     return st.close();
   });
 });

@@ -10,6 +10,9 @@ on:
         required: true
         default: 'https://blockops-server.onrender.com'
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -29,7 +32,9 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Build web bundle
-        run: node scripts/build-mobile.js --server "${{ github.event.inputs.server_url }}"
+        env:
+          SERVER_URL: ${{ github.event.inputs.server_url }}
+        run: node scripts/build-mobile.js --server "$SERVER_URL"
 
       - name: Add Android platform
         run: npx cap add android

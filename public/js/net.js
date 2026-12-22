@@ -19,6 +19,8 @@ export class Net {
       });
       this.socket = socket;
       const to = setTimeout(() => reject(new Error('Sunucuya bağlanılamadı (zaman aşımı)')), 9000);
+      // the server times this round trip itself (lag compensation + scoreboard ping)
+      socket.on('sp', (ack) => { if (typeof ack === 'function') ack(); });
       socket.on('connect', () => { clearTimeout(to); resolve(); });
       socket.on('connect_error', (e) => { clearTimeout(to); reject(new Error('Sunucuya bağlanılamadı: ' + (e && e.message ? e.message : ''))); });
     });

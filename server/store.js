@@ -22,6 +22,20 @@ const C = require('../shared/cosmetics.js');
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const CODE_RE = /^[A-Z0-9]{6,8}$/;
+/** own-property lookup: never resolve ids like "toString" / "__proto__" through Object.prototype */
+const own = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
+const okInt = (v) => Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
+/** repair a profile loaded from storage (an older exploit could have written NaN coins / bogus ids) */
+function sanitizeProfile(p) {
+  p.coins = okInt(p.coins); p.xp = okInt(p.xp);
+  p.rank_points = Number.isFinite(p.rank_points) ? Math.round(p.rank_points) : 1000;
+  p.inventory = (Array.isArray(p.inventory) ? p.inventory : []).filter((id) => typeof id === 'string' &&
+    (own(C.SKINS, id) || (id.startsWith('agent:') && own(C.AGENTS, id.slice(6)))));
+  const eq = p.equipped && typeof p.equipped === 'object' ? p.equipped : {};
+  p.equipped = {};
+  for (const k of Object.keys(eq)) if (typeof eq[k] === 'string') p.equipped[k] = eq[k];
+  return p;
+}
 const TOKEN_RE = /^[A-Za-z0-9]{16,64}$/;
 
 function emptyStats() {
@@ -59,10 +73,13 @@ class SupabaseBackend {
     this.name = 'supabase';
   }
   async req(method, p, body, extra) {
-    const res = await fetch(this.base + p, { method, headers: Object.assign({}, this.headers, extra || {}), body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(this.base + p, { method, headers: Object.assign({}, this.headers, extra || {}), body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(8000) });   // a hung database must not hang every login
     if (!res.ok) {
       const t = await res.text().catch(() => '');
-      throw new Error(`supabase ${method} ${p.split('?')[0]} → ${res.status} ${t.slice(0, 200)}`);
+      const err = new Error(`supabase ${method} ${p.split('?')[0]} → ${res.status} ${t.slice(0, 200)}`);
+      err.status = res.status;
+      throw err;
     }
     const txt = await res.text();
     return txt ? JSON.parse(txt) : null;
@@ -70,6 +87,18 @@ class SupabaseBackend {
   async load(code) {
     const rows = await this.req('GET', `/players?id=eq.${encodeURIComponent(code)}&select=*`);
     return rows && rows[0] ? rows[0] : null;
+  }
+  row(p) {
+    return {
+      id: p.id, token_hash: p.token_hash, name: p.name, xp: p.xp, level: C.levelFromXp(p.xp).level, coins: p.coins,
+      premium: !!p.premium, rank_points: p.rank_points, stats: p.stats, inventory: p.inventory, equipped: p.equipped,
+      updated_at: new Date().toISOString()
+    };
+  }
+  /** brand-new account: plain INSERT, so a load that wrongly came back empty can never overwrite a real row */
+  async create(p) {
+    try { await this.req('POST', '/players', this.row(p), { Prefer: 'return=minimal' }); }
+    catch (e) { if (e.status === 409) { const x = new Error('exists'); x.exists = true; throw x; } throw e; }
   }
   async save(p) {
     const row = {
@@ -104,12 +133,14 @@ class FileBackend {
     this.timer = setTimeout(() => {
       try {
         fs.mkdirSync(path.dirname(this.file), { recursive: true });
-        fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.db));
-        fs.renameSync(this.file + '.tmp', this.file);
+        const tmp = this.file + '.' + process.pid + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(this.db));
+        fs.renameSync(tmp, this.file);
       } catch (e) { console.warn('[store] yazılamadı:', e.message); }
     }, 500);
   }
   async load(code) { const p = this.db.players[code]; return p ? JSON.parse(JSON.stringify(p)) : null; }
+  async create(p) { if (this.db.players[p.id]) { const x = new Error('exists'); x.exists = true; throw x; } return this.save(p); }
   async save(p) { this.db.players[p.id] = JSON.parse(JSON.stringify(p)); this.flush(); }
   async addMatch(code, data) {
     const list = this.db.matches[code] || (this.db.matches[code] = []);
@@ -125,6 +156,12 @@ class FileBackend {
 // ---------------------------------------------------------------------------
 // Store (cache + debounced writes in front of a backend)
 // ---------------------------------------------------------------------------
+function isServiceKey(key) {
+  if (key.startsWith('sb_')) return key.startsWith('sb_secret_');
+  try { const pl = JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString()); return pl.role === 'service_role'; }
+  catch (e) { return true; }   // unknown format: let the self test decide
+}
+
 class Store {
   constructor(opts) {
     opts = opts || {};
@@ -137,11 +174,16 @@ class Store {
       this.problem = 'SUPABASE_SERVICE_KEY geçersiz: gizlenmiş (•••) ya da hatalı karakterli anahtar kopyalanmış. Supabase\'te göz simgesiyle anahtarı GÖSTER, sonra kopyala.';
       console.error('[store] ' + this.problem);
     }
+    if (key && !this.problem && !isServiceKey(key)) {
+      this.problem = 'SUPABASE_SERVICE_KEY yanlış türde: publishable/anon anahtar girilmiş. Supabase → Settings → API Keys → Secret keys (sb_secret_…) anahtarını kullan.';
+      console.error('[store] ' + this.problem);
+    }
     if (url && key && !this.problem) this.backend = new SupabaseBackend(url, key);
     else this.backend = new FileBackend(opts.file || path.join(__dirname, '..', 'data', 'accounts.json'));
     this.cache = new Map();     // code -> profile
     this.dirty = new Set();
     this.loading = new Map();   // code -> promise (dedupe concurrent loads)
+    this.pins = new Map();      // code -> number of connected sockets using it (never evicted)
     this.saveTimer = setInterval(() => this.flushDirty(), opts.flushMs || 4000);
     if (this.saveTimer.unref) this.saveTimer.unref();
     console.log('[store] hesap deposu:', this.backend.name === 'supabase' ? 'Supabase' : 'yerel dosya (' + (this.problem ? 'anahtar geçersiz' : 'SUPABASE_URL / SUPABASE_SERVICE_KEY ayarlı değil') + ')');
@@ -160,8 +202,7 @@ class Store {
     const pr = this.backend.load(code).then((p) => {
       if (p) {
         p.stats = Object.assign(emptyStats(), p.stats || {});
-        p.inventory = Array.isArray(p.inventory) ? p.inventory : [];
-        p.equipped = p.equipped && typeof p.equipped === 'object' ? p.equipped : {};
+        sanitizeProfile(p);
         this.cache.set(code, p);
       }
       this.loading.delete(code);
@@ -181,11 +222,18 @@ class Store {
       catch (e) { console.warn('[store] kayıt hatası', id, e.message); this.dirty.add(id); }
     }
     // keep the cache bounded
-    if (this.cache.size > 5000) for (const id of [...this.cache.keys()].slice(0, 1000)) if (!this.dirty.has(id)) this.cache.delete(id);
+    if (this.cache.size > 5000) {
+      let n = 0;
+      for (const id of this.cache.keys()) {
+        if (n >= 1000) break;
+        if (this.dirty.has(id) || this.pins.get(id)) continue;   // online players keep their profile
+        this.cache.delete(id); n++;
+      }
+    }
   }
 
   /** Log in or create. Returns {ok, profile} or {ok:false, err} */
-  async auth(code, token, name) {
+  async auth(code, token, name, canCreate) {
     code = String(code || '').toUpperCase();
     token = String(token || '');
     if (!CODE_RE.test(code) || !TOKEN_RE.test(token)) return { ok: false, err: 'bad' };
@@ -196,15 +244,26 @@ class Store {
     // two logins for a brand-new code can race (lobby + game socket): the first one creates it
     if (!p && this.cache.has(code)) p = this.cache.get(code);
     if (!p) {
+      if (canCreate && !canCreate()) return { ok: false, err: 'limit' };
       p = newProfile(code, h, name);
       this.cache.set(code, p);
-      try { await this.backend.save(p); } catch (e) { console.warn('[store] yeni hesap kaydedilemedi', e.message); this.touch(p); }
+      try { await (this.backend.create ? this.backend.create(p) : this.backend.save(p)); }
+      catch (e) {
+        if (e.exists) {   // the row exists after all (the load raced or lied): never overwrite it
+          this.cache.delete(code);
+          return { ok: false, err: 'auth' };
+        }
+        console.warn('[store] yeni hesap kaydedilemedi', e.message); this.touch(p);
+      }
       return { ok: true, profile: publicView(p), created: true };
     }
     if (p.token_hash !== h) return { ok: false, err: 'auth' };
     if (name && name !== p.name) { p.name = name; this.touch(p); }
     return { ok: true, profile: publicView(p) };
   }
+
+  pin(code) { if (code) this.pins.set(code, (this.pins.get(code) || 0) + 1); }
+  unpin(code) { if (!code) return; const n = (this.pins.get(code) || 0) - 1; if (n > 0) this.pins.set(code, n); else this.pins.delete(code); }
 
   /** Synchronous lookup for already-authenticated accounts */
   cached(code) { return this.cache.get(code) || null; }
@@ -213,10 +272,10 @@ class Store {
   buySkin(code, skinId) {
     const p = this.cache.get(code);
     if (!p) return { ok: false, err: 'Giriş yapılmamış' };
-    const sk = C.SKINS[skinId];
-    if (!sk) return { ok: false, err: 'Bilinmeyen kaplama' };
+    const sk = own(C.SKINS, skinId) ? C.SKINS[skinId] : null;
+    if (!sk || !Number.isInteger(sk.price) || sk.price < 0) return { ok: false, err: 'Bilinmeyen kaplama' };
     if (p.inventory.includes(skinId)) return { ok: false, err: 'Bu kaplama zaten sende' };
-    if (p.coins < sk.price) return { ok: false, err: 'Yetersiz Blok Coin' };
+    if (!(Number.isFinite(p.coins) && p.coins >= sk.price)) return { ok: false, err: 'Yetersiz Blok Coin' };
     p.coins -= sk.price;
     p.inventory.push(skinId);
     this.touch(p);
@@ -225,11 +284,11 @@ class Store {
   buyAgent(code, agentId) {
     const p = this.cache.get(code);
     if (!p) return { ok: false, err: 'Giriş yapılmamış' };
-    const ag = C.AGENTS[agentId];
-    if (!ag) return { ok: false, err: 'Bilinmeyen ajan rozeti' };
+    const ag = own(C.AGENTS, agentId) ? C.AGENTS[agentId] : null;
+    if (!ag || !Number.isInteger(ag.price) || ag.price < 0) return { ok: false, err: 'Bilinmeyen ajan rozeti' };
     const key = 'agent:' + agentId;
     if (agentId === 'default' || p.inventory.includes(key)) return { ok: false, err: 'Zaten sende' };
-    if (p.coins < ag.price) return { ok: false, err: 'Yetersiz Blok Coin' };
+    if (!(Number.isFinite(p.coins) && p.coins >= ag.price)) return { ok: false, err: 'Yetersiz Blok Coin' };
     p.coins -= ag.price;
     p.inventory.push(key);
     this.touch(p);
@@ -240,11 +299,11 @@ class Store {
     const p = this.cache.get(code);
     if (!p) return { ok: false, err: 'Giriş yapılmamış' };
     if (weaponId === 'agent') {
-      if (itemId && itemId !== 'default' && (!C.AGENTS[itemId] || !p.inventory.includes('agent:' + itemId))) return { ok: false, err: 'Bu rozet sende yok' };
+      if (itemId && itemId !== 'default' && (!own(C.AGENTS, itemId) || !p.inventory.includes('agent:' + itemId))) return { ok: false, err: 'Bu rozet sende yok' };
       if (!itemId || itemId === 'default') delete p.equipped.agent; else p.equipped.agent = itemId;
     } else {
-      if (!WEAPONS[weaponId] || WEAPONS[weaponId].grenade) return { ok: false, err: 'Geçersiz silah' };
-      if (itemId && (!C.SKINS[itemId] || !p.inventory.includes(itemId))) return { ok: false, err: 'Bu kaplama sende yok' };
+      if (!own(WEAPONS, weaponId) || WEAPONS[weaponId].grenade) return { ok: false, err: 'Geçersiz silah' };
+      if (itemId && (!own(C.SKINS, itemId) || !p.inventory.includes(itemId))) return { ok: false, err: 'Bu kaplama sende yok' };
       if (itemId && C.SKINS[itemId].weapon !== weaponId) return { ok: false, err: 'Bu kaplama başka bir silaha ait' };
       if (!itemId) delete p.equipped[weaponId]; else p.equipped[weaponId] = itemId;
     }
@@ -320,8 +379,14 @@ class Store {
    */
   grantCoins(code, amount, reason) {
     const p = this.cache.get(code);
-    if (!p || !(amount > 0)) return false;
-    p.coins += Math.floor(amount);
+    // ready for coin packs: only sane whole amounts, and each purchase id credited once
+    if (!p || !Number.isSafeInteger(amount) || amount <= 0 || amount > 50000) return false;
+    if (reason) {
+      this.granted = this.granted || new Set();
+      if (this.granted.has(reason)) return false;
+      this.granted.add(reason);
+    }
+    p.coins = okInt(p.coins) + amount;
     this.touch(p);
     console.log('[store] coin verildi', code, amount, reason || '');
     return true;

@@ -6,8 +6,17 @@
 ```
 npm install
 npm start              # http://localhost:3000
-npm test               # 41 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, hesaplar, adil oyun, her haritada tam bot maçı)
+npm test               # 46 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, hesaplar, adil oyun, her haritada tam bot maçı)
 ```
+
+### v3.3.0 — güvenlik denetimi (11 uzman ajan, 58 bulgu)
+- **Kritik:** mağaza/market "toString/constructor" açığı (bedava kaplama, sınırsız para), URL'deki `%00` ile sunucu çökmesi, dev bakış açısıyla sonsuz döngü, önceden hesaplanabilen mermi sapması, oda seli — hepsi kapatıldı.
+- **Hile:** geri tepme ve gecikme telafisi artık sunucuda (ping sunucunun ölçtüğü), atış hızı payı kaldırıldı, hareket bütçesi daraltıldı, duvar arkası düşmanlar artık gönderilmiyor (takım görüş hattı filtresi), düşman can/para/silah ve bombacı bilgisi gizlendi.
+- **Ödüller:** hesap başına tek oyuncu ve maç başına tek sonuç, özel dereceli oda yok, boşalan takıma bot, maçın yarısından azını oynayana galibiyet/mağlubiyet yazılmaz, izleyiciye kaçış kapalı.
+- **Sosyal:** doğrulanmamış arkadaş koduyla parti kaçırma kapandı, oda bilgisi sadece arkadaşa, davet/istek/sohbet sınırları, ses sinyali boyut sınırı, isim taklidi temizliği, rapor kötüye kullanımı.
+- **Sunucu:** IP başına bağlantı/oda/hesap sınırları, güvenlik başlıkları (CSP vb.), /health hata metni gizlendi, Supabase zaman aşımı, yanlış anahtar türü tespiti, yeni hesap asla mevcut satırın üzerine yazmaz.
+- **Arayüz:** M/Esc menüsü, menülerde klavye, telefonda dikey ekran uyarısı, dokunmatikte izleme değiştirme ve `/` ile takım sohbeti, profil okunabilirliği, var olmayan arkadaş kodu uyarısı ve daha fazlası.
+- 46 otomatik test (güvenlik açıkları için yeni regresyon testleri dahil).
 
 ### v3.2.3 — oyun testi düzeltmeleri
 - Sohbeti açan tuş (Y/U) artık mesajın başına yazılmıyor ("yselam" hatası).

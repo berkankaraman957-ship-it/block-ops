@@ -42,11 +42,18 @@ export class Account {
     s.emit('auth', { code: this.code, token: this.token, name: this.g.settings.name || '' }, (res) => {
       if (res && res.ok) {
         this.online = true; this.err = '';
+        try { localStorage.removeItem('blockops.freshId'); } catch (e) { /* ignore */ }
         if (res.created) this.g.hud.centerMsg && setTimeout(() => this.toast(`🎁 Hoş geldin! Başlangıç hediyesi: <b>${C.COINS.NEW_ACCOUNT} Blok Coin</b>`), 1500);
         this.setProfile(res.profile);
         this.loadHistory();
       } else {
         this.online = false;
+        // brand-new device whose random code happens to be taken already: pick a fresh code once
+        if (res && res.err === 'auth' && localStorage.getItem('blockops.freshId') && !sessionStorage.getItem('blockops.recoded')) {
+          try { sessionStorage.setItem('blockops.recoded', '1'); localStorage.removeItem('blockops.identity'); } catch (e) { /* ignore */ }
+          location.reload();
+          return;
+        }
         this.err = res && res.err === 'auth' ? 'Bu cihazdaki hesap anahtarı sunucudakiyle eşleşmiyor. Doğru hesap anahtarını aşağıdan yükle.'
           : 'Hesap sunucusuna şu an ulaşılamıyor — maçlar yine oynanır, ilerleme bağlantı gelince kaydedilir.';
         this.render();
@@ -105,6 +112,7 @@ export class Account {
     const m = String(raw || '').trim().match(/^([A-Z0-9]{6,8})-([A-Za-z0-9]{16,64})$/i);
     if (!m) return 'Geçersiz anahtar. Biçim: KOD-UZUNANAHTAR';
     save('blockops.identity', { code: m[1].toUpperCase(), token: m[2] });
+    try { localStorage.removeItem('blockops.freshId'); } catch (e) { /* ignore */ }
     localStorage.removeItem('blockops.profile');
     location.reload();
     return null;

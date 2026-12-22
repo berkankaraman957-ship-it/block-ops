@@ -15,7 +15,7 @@
   // CONFIG
   // ---------------------------------------------------------------------------
   const CONFIG = {
-    VERSION: '3.2.3',
+    VERSION: '3.3.0',
     TICK_RATE: 30,            // server simulation + snapshot rate (Hz)
     INPUT_RATE: 60,           // client fixed input/physics step (Hz)
     INTERP_DELAY_MS: 100,     // base remote interpolation delay (client adapts to jitter)
@@ -87,7 +87,7 @@
   const GG_LADDER = ['krait', 'sentinel', 'hornet', 'mauler', 'viper', 'ranger', 'hc50', 'vex', 'p9', 'knife'];
   const DUEL_SETS = [['krait', 'p9'], ['sentinel', 'p12'], ['ranger', 'hc50'], ['breacher', 'p9'], ['hornet', 'vex'], ['longshot', 'p12'], [null, 'hc50']];
   const MODES = {
-    comp: { id: 'comp', label: 'REKABETÇİ', icon: '💣', desc: '5v5 · bomba kur / imha et · ekonomi · ilk 13 raunt kazanır',
+    comp: { id: 'comp', label: 'REKABETÇİ', icon: '💣', desc: '5v5 · bomba kur / imha et · ekonomi · ilk 13 raunt kazanır (12-12 berabere)',
       bomb: true, buy: true, win: 13, maxRounds: 24, half: 12, perTeam: 5 },
     ranked: { id: 'ranked', label: 'DERECELİ', icon: '🏆', desc: 'Rekabetçi kurallar · kazan → rütbe puanı, kaybet / çık → puan kaybı',
       bomb: true, buy: true, win: 13, maxRounds: 24, half: 12, perTeam: 5, ranked: true },
@@ -145,7 +145,13 @@
   const DEG = Math.PI / 180;
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function lerp(a, b, t) { return a + (b - a) * t; }
-  function wrapAngle(a) { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; }
+  function wrapAngle(a) {
+    if (!Number.isFinite(a)) return 0;
+    if (a >= -Math.PI && a <= Math.PI) return a;
+    // closed form: a huge value used to make the old while-loop run for minutes (one packet froze the server)
+    const t = Math.PI * 2;
+    return a - t * Math.floor((a + Math.PI) / t);
+  }
   function lerpAngle(a, b, t) { return a + wrapAngle(b - a) * t; }
   function anglesToDir(yaw, pitch) {
     const cp = Math.cos(pitch);
@@ -732,9 +738,15 @@
     return false;
   }
 
+  // Lookup tables keyed by ids that arrive from the network: without a prototype, ids like
+  // "constructor" / "toString" / "__proto__" can never resolve to Object.prototype members.
+  for (const t of [DIFFICULTY, MODES, WEAPONS, ITEMS, BUY_LIST, MAPS, CONFIG.GRENADE.MAX]) Object.setPrototypeOf(t, null);
+  /** own-property check usable on any table */
+  function has(o, k) { return typeof k === 'string' && o != null && Object.prototype.hasOwnProperty.call(o, k); }
+
   return {
     CONFIG, DIFFICULTY, MODES, MODE_ORDER, GG_LADDER, BTN, BLOCK, BLOCK_INFO, WEAPONS, ITEMS, BUY_LIST, GRENADE_ORDER, DEG,
-    clamp, lerp, wrapAngle, lerpAngle, anglesToDir, dirToAngles, mulberry32, shotSeed, hash3,
+    has, clamp, lerp, wrapAngle, lerpAngle, anglesToDir, dirToAngles, mulberry32, shotSeed, hash3,
     VoxelWorld, MAPS, MAP_ORDER, registerMap, getMap, nextMapId, generateMap, inZone, siteAt, siteCenter,
     buildNav, findPath, navPath, nearestWalkable, walkLineClear,
     playerHeight, eyeHeight, boxCollides, stepPlayer,

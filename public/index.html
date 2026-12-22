@@ -331,6 +331,7 @@
   </div>
 
   <!-- ================= TOUCH ================= -->
+  <div id="rotateHint"><div class="ic">📱</div><div>Oynamak için telefonunu yan çevir</div><small style="opacity:.7;font-weight:500">BLOCK OPS yatay ekranda oynanır</small></div>
   <div id="touch">
     <div id="joyZone"><div id="joyBase"><div id="joyKnob"></div></div></div>
     <div id="lookZone"></div>
@@ -364,7 +365,7 @@
   <div id="updateBar" class="hidden"><span>🔄 <b>Yeni güncelleme hazır!</b> <small id="updateNote"></small></span><button id="btnUpdate" class="primary">GÜNCELLE</button><button id="btnUpdateLater" class="later">✕</button></div>
 
   <div id="loading" class="overlay hidden"><div class="spinner"></div><div id="loadingText">Bağlanıyor...</div></div>
-  <div id="fatal" class="overlay hidden"><div class="panel"><h2>Hata</h2><p id="fatalText"></p><button onclick="location.reload()">Yeniden Yükle</button></div></div>
+  <div id="fatal" class="overlay hidden"><div class="panel"><h2>Hata</h2><p id="fatalText"></p><button id="btnFatalReload">Yeniden Yükle</button></div></div>
 
   <script src="vendor/socket.io.min.js"></script>
   <script src="shared/shared.js"></script>

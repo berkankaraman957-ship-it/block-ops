@@ -10,6 +10,7 @@
  * - Grenades (HE / flash / smoke) simulated server-side with voxel bouncing.
  * - Per-room map (rotates after every match) and difficulty preset.
  */
+const crypto = require('crypto');
 const S = require('../shared/shared.js');
 const BotBrain = require('./Bot');
 
@@ -28,6 +29,10 @@ const MAX_DROPS = 30;
 const PICKUP_RANGE = 1.25;
 
 const r2 = (v) => Math.round(v * 100) / 100;
+// stable, non-reversible per-account key so players can block someone across matches
+// without the account code (which grants friend/presence lookups) being sent to everyone
+const BLOCK_SALT = process.env.BLOCK_SALT || process.env.SUPABASE_SERVICE_KEY || crypto.randomBytes(16).toString('hex');
+const blockKey = (acct) => crypto.createHmac('sha256', BLOCK_SALT).update(acct).digest('base64url').slice(0, 12);
 const r3 = (v) => Math.round(v * 1000) / 1000;
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -109,6 +114,13 @@ class Room {
   }
 
   addHuman(socket, name) {
+    // two people with the same name in one room = easy impersonation in chat: number the newcomer
+    const taken = new Set([...this.players.values()].map((q) => q.name.toLowerCase()));
+    if (taken.has(name.toLowerCase())) {
+      let i = 2;
+      while (taken.has((name.slice(0, 13) + '#' + i).toLowerCase())) i++;
+      name = name.slice(0, 13) + '#' + i;
+    }
     const p = this.createPlayer(socket.id, name, false, socket);
     this.players.set(p.id, p);
     socket.join(this.id);
@@ -154,7 +166,7 @@ class Room {
     if (p.alive && this.phase !== 'warmup') this.killPlayer(p, null, 'suicide', false);
     p.team = team;
     p.alive = false;
-    if ((team === 'T' || team === 'CT') && !p.lockedTeam && this.matchRunning()) p.lockedTeam = team;
+    if ((team === 'T' || team === 'CT') && !p.lockedTeam && this.matchRunning()) { p.lockedTeam = team; p.matchJoinAt = this.now(); }
     this.giveDefaults(p);
     if (this.phase === 'warmup' && team !== 'SPEC') { p.money = E.WARMUP_MONEY; this.spawn(p, -1); }
     else if (this.mode.respawn && this.phase === 'live' && team !== 'SPEC') p.respawnAt = this.now() + 500;
@@ -168,7 +180,17 @@ class Room {
    */
   teamLocked(p, team) {
     if (p.isBot || !this.matchRunning() || !p.lockedTeam) return false;
-    return (team === 'T' || team === 'CT') && team !== p.lockedTeam;
+    // spectator counts too: going SPEC mid-round used to hand the round to the enemy (a reward farm)
+    return team !== p.lockedTeam;
+  }
+
+  /** a side that loses all its players mid-match gets a bot, so nobody wins rounds against nobody */
+  fillEmptyTeams() {
+    if (!this.matchRunning() || this.humanCount() === 0) return;
+    for (const t of ['T', 'CT']) {
+      const other = t === 'T' ? 'CT' : 'T';
+      if (this.teamCount(t) === 0 && this.teamCount(other) > 0) this.addBot(t);
+    }
   }
   /** the side a player's result counts for (their locked side even if they went spectator) */
   resultTeam(p) {
@@ -186,6 +208,7 @@ class Room {
     this.bots.delete(id);
     if (p.socket) p.socket.leave(this.id);
     if (this.humanCount() === 0) this.onEmpty(this);
+    else if (!p.isBot) this.fillEmptyTeams();
   }
 
   giveDefaults(p) {
@@ -276,8 +299,8 @@ class Room {
     if (!Array.isArray(arr)) return;
     for (let i = 0; i < arr.length && i < 40; i++) {
       const inp = arr[i];
-      if (!inp || !finite(inp.s) || inp.s <= p.lastSeq) continue;
-      if (!finite(inp.y) || !finite(inp.p)) continue;
+      if (!inp || !finite(inp.s) || inp.s <= 0 || inp.s >= 2147483647 || inp.s <= Math.max(p.lastSeq, p.lastQueuedSeq || 0)) continue;
+      if (!finite(inp.y) || !finite(inp.p) || Math.abs(inp.y) > 1000) continue;
       p.inputQueue.push({
         seq: inp.s | 0,
         mx: S.clamp(+inp.x || 0, -1, 1),
@@ -286,6 +309,7 @@ class Room {
         pitch: S.clamp(inp.p, -1.55, 1.55),
         b: inp.b | 0
       });
+      p.lastQueuedSeq = inp.s | 0;
     }
     if (p.inputQueue.length > 120) p.inputQueue.splice(0, p.inputQueue.length - 120);
   }
@@ -304,7 +328,8 @@ class Room {
 
   onBuy(p, item) {
     const reply = (ok, msg) => { if (p.socket) p.socket.emit('buyr', { ok, msg, item }); return ok; };
-    if (typeof item !== 'string') return false;
+    if (typeof item !== 'string' || !(S.has(WEAPONS, item) || S.has(ITEMS, item))) return false;
+    if (!Number.isFinite(p.money)) p.money = 0;   // belt and braces: money can never stay NaN
     if (!this.canBuy(p)) return reply(false, this.mode.buy || this.mode.freeBuy ? 'Satın alma bölgesinde/süresinde değilsin' : 'Bu modda market kapalı');
     if (this.mode.freeBuy) {
       // death-match: everything is free; remember the loadout for the next respawns
@@ -322,7 +347,7 @@ class Room {
     if (w && w.grenade) {
       if (p.nades[item] >= GN.MAX[item]) return reply(false, 'Bu bombadan daha fazla taşıyamazsın');
       if (this.nadeCount(p) >= GN.MAX_TOTAL) return reply(false, `En fazla ${GN.MAX_TOTAL} bomba taşıyabilirsin`);
-      if (p.money < w.price) return reply(false, 'Yetersiz bakiye');
+      if (!(p.money >= w.price)) return reply(false, 'Yetersiz bakiye');
       p.money -= w.price;
       p.nades[item]++;
       if (p.slot !== 4) p.nadeSel = item;
@@ -332,7 +357,7 @@ class Room {
       if (w.team && w.team !== p.team) return reply(false, 'Bu silah karşı takıma ait');
       const cur = p.weapons[w.slot];
       if (cur && cur.id === item) return reply(false, 'Zaten sende var');
-      if (p.money < w.price) return reply(false, 'Yetersiz bakiye');
+      if (!(p.money >= w.price)) return reply(false, 'Yetersiz bakiye');
       p.money -= w.price;
       if (cur) this.spawnDrop(p, cur, false);
       p.weapons[w.slot] = { id: item, ammo: w.mag, reserve: w.reserve };
@@ -344,20 +369,20 @@ class Room {
     if (it.team && it.team !== p.team) return reply(false, 'Bu ekipman sadece CT içindir');
     if (item === 'kevlar') {
       if (p.armor >= 100) return reply(false, 'Zırhın zaten tam');
-      if (p.money < it.price) return reply(false, 'Yetersiz bakiye');
+      if (!(p.money >= it.price)) return reply(false, 'Yetersiz bakiye');
       p.money -= it.price; p.armor = 100;
       return reply(true, 'Kevlar alındı');
     }
     if (item === 'helmet') {
       if (p.armor >= 100 && p.helmet) return reply(false, 'Zırh ve kask zaten var');
       const price = p.armor >= 100 ? 350 : it.price;
-      if (p.money < price) return reply(false, 'Yetersiz bakiye');
+      if (!(p.money >= price)) return reply(false, 'Yetersiz bakiye');
       p.money -= price; p.armor = 100; p.helmet = true;
       return reply(true, 'Kevlar + Kask alındı');
     }
     if (item === 'defuse') {
       if (p.kit) return reply(false, 'İmha kitin zaten var');
-      if (p.money < it.price) return reply(false, 'Yetersiz bakiye');
+      if (!(p.money >= it.price)) return reply(false, 'Yetersiz bakiye');
       p.money -= it.price; p.kit = true;
       return reply(true, 'İmha kiti alındı');
     }
@@ -410,7 +435,7 @@ class Room {
     const now = this.now();
     if (!p.alive || !msg || (this.phase !== 'live' && this.phase !== 'warmup' && this.phase !== 'post')) return;
     if (!finite(msg.seq) || msg.seq <= p.lastShotSeq) return;
-    if (!finite(msg.yaw) || !finite(msg.pitch)) return;
+    if (!finite(msg.yaw) || !finite(msg.pitch) || Math.abs(msg.yaw) > 1000) return;
     if (now < p.drawEnd - 60 || p.reloadEnd) return;
     const yaw = S.wrapAngle(msg.yaw), pitch = S.clamp(msg.pitch, -1.55, 1.55);
     p.protectUntil = 0;   // shooting ends spawn protection
@@ -419,23 +444,34 @@ class Room {
     if (!ws) return;
     const w = WEAPONS[ws.id];
     const interval = 60000 / w.rpm;
-    if (now - p.lastShot < interval * 0.8) return;
+    // fire-rate credit: absorbs network jitter but never lets the AVERAGE rate exceed the weapon's
+    // (the old "80 % of the interval" rule let every gun fire 25 % faster forever)
+    if (p.nextShotW !== ws.id) { p.nextShotW = ws.id; p.nextShot = 0; }   // per weapon (switching has its own draw delay)
+    p.nextShot = Math.max(p.nextShot || 0, now - interval * 0.5);
+    if (now < p.nextShot - interval * 0.15) return;
+    p.nextShot += interval;
     if (!w.melee) {
       if (ws.ammo <= 0) return;
       ws.ammo--;
     }
-    const serverIdx = S.recoilIndexAt(p.recoilIdx, now - p.lastShot, w);
-    const idx = finite(msg.ri) && Math.abs(msg.ri - serverIdx) < 1.6 ? Math.max(0, msg.ri) : serverIdx;
+    // recoil comes from the server's own count only (a client-sent index could pin it at 0)
+    const idx = S.recoilIndexAt(p.recoilIdx, now - p.lastShot, w);
     const speed = Math.hypot(p.vx, p.vz);
     const spread = S.getSpread(w, speed, p.onGround, p.crouch, p.scoped > 0);
     const recoil = w.melee ? [0, 0] : S.getRecoil(w, idx);
-    const dirs = S.shotDirections(w, yaw, pitch, recoil, spread, p.num, msg.seq | 0);
+    // spread seed: fresh, unpredictable per shot. It used to be (player number, client seq), both known to
+    // the client, so a cheat could pre-compute the spread and aim against it for 100 % accuracy.
+    const dirs = S.shotDirections(w, yaw, pitch, recoil, spread, crypto.randomInt(0x7fffffff), crypto.randomInt(0x7fffffff));
     p.recoilIdx = idx + 1;
     p.lastShot = now;
     p.lastShotSeq = msg.seq | 0;
     if (w.scope && p.scoped) p.scoped = 0;
     const eye = [p.x, p.y + S.eyeHeight(p), p.z];
-    const rewindT = finite(msg.t) ? S.clamp(msg.t, now - CONFIG.MAX_REWIND_MS, now) : now;
+    // lag compensation window from the latency the SERVER measured (not what the client claims):
+    // half the round trip + interpolation buffer + this connection's jitter
+    const rtt = p.srvRtt == null ? 150 : p.srvRtt;
+    const maxBack = Math.min(CONFIG.MAX_REWIND_MS, rtt / 2 + 120 + (p.srvJit || 0) * 3 + 40);
+    const rewindT = finite(msg.t) ? S.clamp(msg.t, now - maxBack, now) : now;
     const summary = { dealt: 0, head: false, killed: false, victims: new Set() };
     const ends = [];
     let hitAny = false, normal = null, bt = 0;
@@ -488,9 +524,11 @@ class Room {
   takeDrop(p, d) {
     const w = WEAPONS[d.wid];
     const slot = w.slot;
+    const i = this.drops.indexOf(d);
+    if (i < 0) return;
+    this.drops.splice(i, 1);
     if (p.weapons[slot]) this.spawnDrop(p, p.weapons[slot], false);    // swap: drop what we hold in that slot
     p.weapons[slot] = { id: d.wid, ammo: d.ammo, reserve: d.reserve };
-    this.drops.splice(this.drops.indexOf(d), 1);
     this.switchSlot(p, slot, true);
     if (p.socket) p.socket.emit('picked', { w: d.wid });
   }
@@ -578,9 +616,10 @@ class Room {
       if (now - f.lastDmg < FIRE_TICK_MS) continue;
       f.lastDmg = now;
       const owner = this.players.get(f.owner) || null;
+      const OWNER_ID = f.owner, OWNER_TEAM = f.team;
       for (const q of this.players.values()) {
         if (!q.alive || Math.abs(q.y - f.y) > 1.6 || Math.hypot(q.x - f.x, q.z - f.z) > cfg.radius) continue;
-        if (owner && q !== owner && q.team === owner.team && !CONFIG.FRIENDLY_FIRE) continue;
+        if (q.id !== OWNER_ID && q.team === OWNER_TEAM && !CONFIG.FRIENDLY_FIRE) continue;
         const r = this.dealDamage(q, owner, cfg.dps * FIRE_TICK_MS / 1000, 'legs', 'molotov');
         if (owner && owner.socket && q !== owner && r.dealt > 0 && r.killed) owner.socket.emit('hitc', { d: r.dealt, hs: 0, k: 1 });
       }
@@ -590,12 +629,13 @@ class Room {
   detonate(g, now) {
     const pos = [g.x, g.y + 0.1, g.z];
     const owner = this.players.get(g.owner) || null;
+    const OWNER_ID = g.owner, OWNER_TEAM = g.team;
     this.io.to(this.id).emit('nade', { e: g.type, x: r2(pos[0]), y: r2(pos[1]), z: r2(pos[2]), id: g.id });
     if (g.type === 'he') {
       const cfg = GN.he;
       for (const q of this.players.values()) {
         if (!q.alive) continue;
-        if (owner && q !== owner && q.team === owner.team && !CONFIG.FRIENDLY_FIRE) continue;
+        if (q.id !== OWNER_ID && q.team === OWNER_TEAM && !CONFIG.FRIENDLY_FIRE) continue;
         const chest = [q.x, q.y + 1.1, q.z];
         const d = Math.hypot(chest[0] - pos[0], chest[1] - pos[1], chest[2] - pos[2]);
         if (d > cfg.radius || !S.lineClear(this.world, pos, chest)) continue;
@@ -636,12 +676,12 @@ class Room {
       while (fy > 1 && !this.world.isSolid(Math.floor(pos[0]), fy - 1, Math.floor(pos[2]))) fy--;
       const inSmoke = this.smokes.some((s) => now - s.t0 > 500 && Math.hypot(s.x - pos[0], s.z - pos[2]) < GN.smoke.radius);
       if (inSmoke) { this.io.to(this.id).emit('nade', { e: 'fireout', x: r2(pos[0]), y: fy, z: r2(pos[2]), id: g.id }); return; }
-      this.fires.push({ id: fireCounter++, x: pos[0], y: fy, z: pos[2], t0: now, owner: g.owner, lastDmg: 0 });
+      this.fires.push({ id: fireCounter++, x: pos[0], y: fy, z: pos[2], t0: now, owner: g.owner, team: g.team, lastDmg: 0 });
     } else if (g.type === 'breach') {
       const cfg = GN.breach;
       for (const q of this.players.values()) {
         if (!q.alive) continue;
-        if (owner && q !== owner && q.team === owner.team && !CONFIG.FRIENDLY_FIRE) continue;
+        if (q.id !== OWNER_ID && q.team === OWNER_TEAM && !CONFIG.FRIENDLY_FIRE) continue;
         const chest = [q.x, q.y + 1.1, q.z];
         const d = Math.hypot(chest[0] - pos[0], chest[1] - pos[1], chest[2] - pos[2]);
         if (d > cfg.radius || (d > 1.6 && !S.lineClear(this.world, pos, chest))) continue;
@@ -710,7 +750,7 @@ class Room {
     }
     if (best) {
       const dist = best.t;
-      const dmg = w.damage * dmgMul * Math.pow(w.rangeMod, dist / 10) * CONFIG.PART_MUL[best.part];
+      const dmg = w.damage * dmgMul * Math.pow(w.rangeMod, dist / 10) * (w.melee ? 1 : CONFIG.PART_MUL[best.part]);
       const r = this.dealDamage(best.q, p, dmg, best.part, w.id);
       if (summary) {
         summary.dealt += r.dealt;
@@ -770,7 +810,7 @@ class Room {
       victim.dmgBy.set(attacker.id, (victim.dmgBy.get(attacker.id) || 0) + dealt);
       victim.lastAttacker = attacker.id;
       victim.lastAttackTime = this.now();
-      if (attacker !== victim) attacker.damageDealt += dealt;
+      if (attacker !== victim) { attacker.damageDealt += dealt; if (attacker.team !== victim.team) attacker.roundDmg = (attacker.roundDmg || 0) + dealt; }
     }
     const killed = victim.hp <= 0;
     if (victim.socket) {
@@ -827,9 +867,11 @@ class Room {
     this.io.to(this.id).emit('kill', {
       k: killer ? killer.id : null, kn: killer ? killer.name : '', kt: killer ? killer.team : '',
       v: victim.id, vn: victim.name, vt: victim.team, w: weaponId, hs: headshot ? 1 : 0,
-      kh: killer && killer !== victim ? Math.max(0, killer.hp) : 0, hm: headshot && hadHelmet ? 1 : 0,
-      kx: killer ? r2(killer.x) : null, kz: killer ? r2(killer.z) : null
+      hm: headshot && hadHelmet ? 1 : 0,
+      rd: killer && killer !== victim ? (() => { const dx = victim.x - killer.x, dz = victim.z - killer.z, l = Math.hypot(dx, dz) || 1; return [Math.round(dx / l * 10) / 10, Math.round(dz / l * 10) / 10]; })() : null
     });
+    // the killer's remaining health is for the victim's kill-cam only
+    if (victim.socket && killer && killer !== victim) victim.socket.emit('killinfo', { k: killer.id, kh: Math.max(0, killer.hp) });
     if (ggUp) this.gunGameAdvance(killer, victim, weaponId);
   }
 
@@ -853,7 +895,7 @@ class Room {
   dropBombIfCarrier(p) {
     if (this.bomb.state === 'carried' && this.bomb.carrier === p.id) {
       this.bomb = { state: 'dropped', x: p.x, y: p.y, z: p.z };
-      this.io.to(this.id).emit('bomb', { e: 'dropped', x: r2(p.x), y: r2(p.y), z: r2(p.z), by: p.name });
+      for (const s2 of this.teamSockets('T')) s2.emit('bomb', { e: 'dropped', x: r2(p.x), y: r2(p.y), z: r2(p.z), by: p.name });
     }
   }
 
@@ -894,6 +936,8 @@ class Room {
 
   startMatch() {
     this.round = 0;
+    this.matchStartAt = this.now();
+    this.recordedAccts = new Set();   // an account gets ONE result per match (reconnects, second sockets)
     this.score = { T: 0, CT: 0 };
     this.lossStreak = { T: 0, CT: 0 };
     const M = this.mode;
@@ -901,6 +945,7 @@ class Room {
       p.kills = p.deaths = p.assists = p.mvps = p.damageDealt = p.headshots = 0;
       p.roundsWon = 0; p.gg = 0; p.recorded = false; p.dmLoad = {};
       p.lockedTeam = p.team === 'T' || p.team === 'CT' ? p.team : null;
+      p.matchJoinAt = this.now();
       p.money = this.diff.startMoney;
       p.alive = false;
       this.giveDefaults(p);
@@ -925,6 +970,7 @@ class Room {
 
   startRound() {
     this.round++;
+    this.visMemo = null;
     this.resetWorld();
     const now = this.now();
     const M = this.mode;
@@ -932,7 +978,7 @@ class Room {
     this.clutch = {};
     let ti = 0, ci = 0;
     for (const p of this.players.values()) {
-      p.roundKills = 0;
+      p.roundKills = 0; p.roundDmg = 0;
       if (p.team !== 'T' && p.team !== 'CT') continue;
       if (M.loadout) { this.giveDefaults(p); p.needsDefaults = false; }
       else if (!p.alive || p.needsDefaults) {
@@ -964,7 +1010,9 @@ class Room {
     this.phaseEnd = now + R.FREEZE * 1000;
     this.buyEnd = now + (R.FREEZE + R.BUY_WINDOW) * 1000;
     for (const b of this.bots.values()) b.onRoundStart();
-    this.io.to(this.id).emit('rstart', { rd: this.round, carrier: carrier ? carrier.id : null, mode: M.id, set: this.duelSet || null });
+    for (const q of this.players.values()) {
+      if (q.socket) q.socket.emit('rstart', { rd: this.round, carrier: carrier && q.team !== 'CT' ? carrier.id : null, mode: M.id, set: this.duelSet || null });
+    }
   }
 
   endRound(winner, reason) {
@@ -985,7 +1033,8 @@ class Room {
       if (p.team === winner) {
         p.roundsWon++;
         p.money = Math.min(E.MAX, p.money + winMoney);
-        if (!mvp || p.roundKills > mvp.roundKills) mvp = p;
+        // most kills, ties broken by damage; a round won by the bomb goes to its planter / defuser
+        if (!mvp || p.roundKills > mvp.roundKills || (p.roundKills === mvp.roundKills && (p.roundDmg || 0) > (mvp.roundDmg || 0))) mvp = p;
       } else if (p.team === loser) {
         const noBonus = loser === 'T' && reason === 'time' && p.alive;
         let m = noBonus ? 0 : lossMoney;
@@ -993,6 +1042,9 @@ class Room {
         p.money = Math.min(E.MAX, p.money + m);
       }
     }
+    const bombHero = reason === 'defuse' ? this.players.get(this.bomb.defusedBy) : reason === 'bomb' ? this.players.get(this.bomb.planter) : null;
+    if (bombHero && bombHero.team === winner) mvp = bombHero;
+    if (mvp && mvp.roundKills === 0 && !bombHero && !(mvp.roundDmg > 0)) mvp = null;   // nobody did anything: no MVP
     if (mvp) mvp.mvps++;
     this.phase = 'post';
     this.phaseEnd = now + R.POST * 1000;
@@ -1048,20 +1100,30 @@ class Room {
       n: p.name, t: p.team, k: p.kills, d: p.deaths, a: p.assists, mv: p.mvps, dmg: p.damageDealt, hs: p.headshots, bt: p.isBot ? 1 : 0,
       gg: this.mode.ladder ? p.gg : undefined, lv: p.level || undefined
     }));
+    // gun game is won by a ladder, not team kills: show each side's best ladder step
+    const lad = (t) => Math.max(0, ...[...this.players.values()].filter((p) => p.team === t).map((p) => (p.gg || 0) + 1));
     this.io.to(this.id).emit('over', {
-      w: winner, sc: this.score, next, nextName: S.getMap(next).name, stats, mode: this.mode.id, hl: hl || null,
+      w: winner, sc: this.mode.ladder ? { T: lad('T'), CT: lad('CT') } : this.score, next, nextName: S.getMap(next).name, stats, mode: this.mode.id, hl: hl || null,
       vote: this.voteOpts.map((id) => [id, S.getMap(id).name])
     });
+    const now = this.now(), length = Math.max(1, now - (this.matchStartAt || now));
     for (const p of this.players.values()) {
       const team = this.resultTeam(p);
       if (p.isBot || !p.acct || p.recorded || !team) continue;
-      this.recordFor(p, winner === 'DRAW' ? 'draw' : winner === team ? 'win' : 'loss');
+      let result = winner === 'DRAW' ? 'draw' : winner === team ? 'win' : 'loss';
+      // joined for less than half the match: neither the win nor the loss is really theirs
+      if (this.matchStartAt != null && p.matchJoinAt != null && p.matchJoinAt > this.matchStartAt && (now - p.matchJoinAt) / length < 0.5) result = 'draw';
+      this.recordFor(p, result);
     }
   }
 
   recordFor(p, result) {
     if (!this.store || p.recorded) return;
     p.recorded = true;
+    if (this.recordedAccts) {
+      if (this.recordedAccts.has(p.acct)) return;
+      this.recordedAccts.add(p.acct);
+    }
     const team = this.resultTeam(p) || p.team;
     const other = team === 'T' ? 'CT' : 'T';
     const res = this.store.recordMatch(p.acct, {
@@ -1092,7 +1154,7 @@ class Room {
 
   plantBomb(p, site) {
     const now = this.now();
-    this.bomb = { state: 'planted', x: p.x, y: p.y, z: p.z, site, plantedAt: now, explodeAt: now + BB.TIMER * 1000, defuser: null, defuseStart: 0, defuseDur: 0 };
+    this.bomb = { state: 'planted', x: p.x, y: p.y, z: p.z, site, plantedAt: now, explodeAt: now + BB.TIMER * 1000, defuser: null, defuseStart: 0, defuseDur: 0, planter: p.id };
     p.money = Math.min(E.MAX, p.money + E.PLANT_REWARD);
     p.planting = 0;
     this.io.to(this.id).emit('bomb', { e: 'planted', x: r2(p.x), y: r2(p.y), z: r2(p.z), site, by: p.name, ex: this.bomb.explodeAt });
@@ -1215,7 +1277,7 @@ class Room {
       for (const p of this.players.values()) {
         if (p.alive && p.team === 'T' && Math.hypot(p.x - b.x, p.z - b.z) < BB.PICKUP_RANGE && Math.abs(p.y - b.y) < 2) {
           this.bomb = { state: 'carried', carrier: p.id };
-          this.io.to(this.id).emit('bomb', { e: 'picked', by: p.name, id: p.id });
+          for (const s2 of this.teamSockets('T')) s2.emit('bomb', { e: 'picked', by: p.name, id: p.id });
           break;
         }
       }
@@ -1240,7 +1302,7 @@ class Room {
         }
       }
       if (def && now - b.defuseStart >= b.defuseDur) {
-        b.state = 'defused';
+        b.state = 'defused'; b.defusedBy = def.id;
         def.defusing = 0;
         def.money = Math.min(E.MAX, def.money + E.DEFUSE_REWARD);
         this.io.to(this.id).emit('bomb', { e: 'defused', by: def.name, x: r2(b.x), y: r2(b.y), z: r2(b.z) });
@@ -1303,7 +1365,9 @@ class Room {
 
     const stepDt = 1 / CONFIG.INPUT_RATE;
     for (const p of this.players.values()) {
-      p.budget = Math.min(p.budget + elapsed * 1.03, 0.5);
+      // movement allowance: lets a briefly lagging client catch up, but a client that goes silent
+      // on purpose can bank at most 0.15 s (was 0.5 s → a 2.6 m "lag-switch" jump in one tick)
+      p.budget = Math.min(p.budget + elapsed * 1.03, p.inputQueue.length ? 0.25 : 0.15);
       if (p.reloadEnd && now >= p.reloadEnd) {
         const ws = p.weapons[p.slot];
         if (ws && p.slot !== 4) {
@@ -1313,7 +1377,8 @@ class Room {
         }
         p.reloadEnd = 0;
       }
-      while (p.inputQueue.length && p.budget >= stepDt * 0.999) {
+      let steps = 0;
+      while (p.inputQueue.length && p.budget >= stepDt * 0.999 && steps++ < 6) {
         const inp = p.inputQueue.shift();
         p.budget -= stepDt;
         this.applyInput(p, inp, stepDt);
@@ -1356,10 +1421,10 @@ class Room {
   // -------------------------------------------------------------------------
   // SNAPSHOTS
   // -------------------------------------------------------------------------
-  bombPublic(now) {
+  bombPublic(now, team) {
     const b = this.bomb;
     const o = { s: b.state };
-    if (b.state === 'carried') o.c = b.carrier;
+    if (b.state === 'carried' && team !== 'CT') o.c = b.carrier;   // who has it is the attackers' secret
     if (b.state === 'dropped' || b.state === 'planted' || b.state === 'defused' || b.state === 'exploded') { o.x = r2(b.x); o.y = r2(b.y); o.z = r2(b.z); }
     if (b.state === 'planted') {
       o.ex = b.explodeAt; o.site = b.site;
@@ -1368,14 +1433,18 @@ class Room {
     return o;
   }
 
-  roster() {
-    return [...this.players.values()].map((p) => ({
-      i: p.id, n: p.name, t: p.team, k: p.kills, d: p.deaths, a: p.assists, mv: p.mvps,
-      m: p.money, pg: p.isBot ? 0 : p.ping, bt: p.isBot ? 1 : 0, al: p.alive ? 1 : 0, nu: p.num,
-      ar: p.armor > 0 ? (p.helmet ? 2 : 1) : 0, wp: p.alive ? this.currentWeaponId(p) : '',
-      sk: p.equip && Object.keys(p.equip).length ? p.equip : undefined, ac: p.acct || undefined, lv: p.level || undefined,
-      rk: this.mode.ranked && p.rankId ? p.rankId : undefined, gg: this.mode.ladder ? p.gg : undefined
-    }));
+  roster(viewerTeam) {
+    const open = !viewerTeam || viewerTeam === 'SPEC' || this.phase === 'warmup' || this.phase === 'gameover';
+    return [...this.players.values()].map((p) => {
+      const mine = open || p.team === viewerTeam || (p.team !== 'T' && p.team !== 'CT');
+      return {
+        i: p.id, n: p.name, t: p.team, k: p.kills, d: p.deaths, a: p.assists, mv: p.mvps,
+        m: mine ? p.money : undefined, pg: p.isBot ? 0 : p.ping, bt: p.isBot ? 1 : 0, al: p.alive ? 1 : 0, nu: p.num,
+        ar: mine ? (p.armor > 0 ? (p.helmet ? 2 : 1) : 0) : undefined, wp: mine && p.alive ? this.currentWeaponId(p) : '',
+        sk: p.equip && Object.keys(p.equip).length ? p.equip : undefined, bk: p.acct ? blockKey(p.acct) : undefined, lv: p.level || undefined,
+        rk: this.mode.ranked && p.rankId ? p.rankId : undefined, gg: this.mode.ladder ? p.gg : undefined
+      };
+    });
   }
 
   youState(p, now) {
@@ -1398,28 +1467,82 @@ class Room {
     return y;
   }
 
+  /**
+   * Anti-wallhack: which enemies may team `team` know about right now?
+   * An enemy is sent only if some living player of that team has line of sight to it (head, chest or
+   * a point a quarter second ahead of it, so it never pops in late), is very close to it, or saw it
+   * in the last 0.5 s. Outside live play everything is sent. Cost: ~2-3k cheap voxel rays/s per room.
+   */
+  visibleEnemies(team, now) {
+    const seen = new Set();
+    if (this.phase !== 'live' && this.phase !== 'freeze') return null;   // null = everyone
+    const mine = [], theirs = [];
+    for (const q of this.players.values()) {
+      if (q.team === team && q.alive) mine.push(q);
+      else if (q.team !== team && (q.team === 'T' || q.team === 'CT')) theirs.push(q);
+    }
+    const memo = this.visMemo || (this.visMemo = new Map());
+    for (const e of theirs) {
+      if (!e.alive) { seen.add(e.id); continue; }   // bodies lie where everyone saw them fall
+      const key = team + e.id;
+      let vis = (memo.get(key) || 0) > now - 500;
+      const pts = [[e.x, e.y + S.eyeHeight(e), e.z], [e.x, e.y + 0.9, e.z], [e.x + e.vx * 0.25, e.y + 1.2, e.z + e.vz * 0.25]];
+      for (let i = 0; i < mine.length && !vis; i++) {
+        const m = mine[i];
+        const eye = [m.x, m.y + S.eyeHeight(m), m.z];
+        const dx = e.x - m.x, dz = e.z - m.z;
+        if (dx * dx + dz * dz < 9) { vis = true; break; }
+        for (const pt of pts) if (S.lineClear(this.world, eye, pt) && !S.smokeBlocks(this.smokes, eye, pt, now)) { vis = true; break; }
+        if (vis) memo.set(key, now);
+      }
+      if (vis) seen.add(e.id);
+    }
+    return seen;
+  }
+
   sendSnapshots(now) {
-    const pubs = [];
+    const rows = new Map();
     for (const p of this.players.values()) {
       if (p.team !== 'T' && p.team !== 'CT') continue;
       // compact wire format (≈45% smaller than named objects):
       // [id, x, y, z, yaw, pitch, vx, vz, flags, team(0=T,1=CT), weapon, hp]
       const flags = (p.crouch ? 1 : 0) | (p.alive ? 2 : 0) | (p.onGround ? 4 : 0) | (p.reloadEnd ? 8 : 0) | (p.planting ? 16 : 0) | (p.defusing ? 32 : 0);
-      pubs.push([p.id, r2(p.x), r2(p.y), r2(p.z), r3(p.yaw), r3(p.pitch), Math.round(p.vx * 10) / 10, Math.round(p.vz * 10) / 10,
+      rows.set(p.id, [p.id, r2(p.x), r2(p.y), r2(p.z), r3(p.yaw), r3(p.pitch), Math.round(p.vx * 10) / 10, Math.round(p.vz * 10) / 10,
         flags, p.team === 'CT' ? 1 : 0, this.currentWeaponId(p), Math.max(0, p.hp)]);
     }
+    // per team: teammates in full, enemies only when visible and never with their health
+    const teamRows = {};
+    for (const team of ['T', 'CT']) {
+      const vis = this.visibleEnemies(team, now);
+      const out = [];
+      for (const [id, row] of rows) {
+        const q = this.players.get(id);
+        if (q.team === team) { out.push(row); continue; }
+        if (vis && !vis.has(id)) continue;
+        const r = row.slice(); r[11] = q.alive ? 100 : 0; out.push(r);
+      }
+      teamRows[team] = out;
+    }
+    const all = [...rows.values()];
     const base = {
-      t: now, ph: this.phase, pe: this.phaseEnd, rd: this.round, sc: this.score, be: this.buyEnd,
-      b: this.bombPublic(now), p: pubs
+      t: now, ph: this.phase, pe: this.phaseEnd, rd: this.round, sc: this.score, be: this.buyEnd
     };
     if (this.nades.length) base.g = this.nades.map((g) => [g.id, g.type, r2(g.x), r2(g.y), r2(g.z)]);
     if (this.drops.length) base.d = this.drops.map((d) => [d.id, d.wid, r2(d.x), r2(d.y), r2(d.z), r2(d.yaw), d.sk || '']);
     if (this.fires.length) base.f = this.fires.map((f) => [f.id, r2(f.x), f.y, r2(f.z), f.t0]);
     if (this.smokes.length) base.sm = this.smokes.map((s) => [s.id, r2(s.x), r2(s.y), r2(s.z), s.t0]);
-    if (this.tickCount % 15 === 1) base.r = this.roster();
+    const sendRoster = this.tickCount % 15 === 1;
+    const rosterFor = {}, bombFor = {};
+    for (const team of ['T', 'CT', 'SPEC']) {
+      bombFor[team] = this.bombPublic(now, team);
+      if (sendRoster) rosterFor[team] = this.roster(team);
+    }
     for (const p of this.players.values()) {
       if (!p.socket) continue;
-      p.socket.volatile.emit('snap', Object.assign({}, base, { y: this.youState(p, now) }));
+      const team = p.team === 'T' || p.team === 'CT' ? p.team : 'SPEC';
+      const msg = Object.assign({}, base, { p: team === 'SPEC' ? all : teamRows[team], b: bombFor[team], y: this.youState(p, now) });
+      if (sendRoster) msg.r = rosterFor[team];
+      p.socket.volatile.emit('snap', msg);
     }
   }
 
@@ -1433,7 +1556,7 @@ class Room {
 
   initPayload(p) {
     return {
-      id: p.id, num: p.num, room: this.id, t: this.now(), blocks: this.worldDiff(), roster: this.roster(),
+      id: p.id, num: p.num, room: this.id, t: this.now(), blocks: this.worldDiff(), roster: this.roster(p.team === 'T' || p.team === 'CT' ? p.team : 'SPEC'),
       version: CONFIG.VERSION, map: this.mapId, difficulty: this.diff.id, mode: this.mode.id
     };
   }

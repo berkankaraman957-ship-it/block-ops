@@ -31,6 +31,7 @@ export class LayoutEditor {
     $('inBtnAlpha').value = this.layout._alpha || 1;
     $('inBtnAlpha').addEventListener('input', () => { this.layout._alpha = parseFloat($('inBtnAlpha').value); this.apply(); });
     for (const id of TOUCH_BUTTONS) this.bindDrag($(id), id);
+    window.addEventListener('keydown', (e) => { if (this.editing && e.key === 'Escape') $('btnLayoutCancel').click(); });
   }
 
   ensure(id) {
@@ -49,6 +50,7 @@ export class LayoutEditor {
     el.style.transform = `translate(-50%, -50%) scale(${L.s || 1})`;
   }
   apply() {
+    if ($('inBtnAlpha')) $('inBtnAlpha').value = this.layout._alpha || 1;   // slider always shows the value in use
     for (const id of TOUCH_BUTTONS) this.applyOne(id);
     $('touch').style.setProperty('--tb-alpha', this.layout._alpha || 1);
   }

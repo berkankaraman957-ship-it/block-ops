@@ -43,7 +43,9 @@ export class Input {
       KeyB: 'buy', KeyM: 'teamMenu', KeyY: 'chat', Enter: 'chat', F3: 'stats', KeyN: 'nextSpec', KeyF: 'inspect'
     };
     window.addEventListener('keydown', (e) => {
-      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+      // in the menus the keyboard belongs to the page: Tab moves focus, Enter / Space press buttons
+      if (!this.inGame) { if (e.code === 'Escape') this.emit('escape'); return; }
       if (e.code === 'Tab') { e.preventDefault(); this.emit('scoreboard', true); return; }
       if (e.code === 'Escape') { this.emit('escape'); return; }
       if (['Space', 'ControlLeft', 'KeyC', 'F3'].includes(e.code)) e.preventDefault();
@@ -122,7 +124,7 @@ export class Input {
     // Look: any touch in look zone or on the fire button drags the camera
     const lookStart = (e, fire) => {
       prevent(e);
-      for (const t of e.changedTouches) this.lookTouches.set(t.identifier, { x: t.clientX, y: t.clientY, fire });
+      for (const t of e.changedTouches) this.lookTouches.set(t.identifier, { x: t.clientX, y: t.clientY, fire, x0: t.clientX, y0: t.clientY, t0: performance.now() });
       if (fire) this.touchFire = true;
     };
     const lookMove = (e) => {
@@ -139,6 +141,8 @@ export class Input {
       for (const t of e.changedTouches) {
         const lt = this.lookTouches.get(t.identifier);
         if (lt && lt.fire) this.touchFire = [...this.lookTouches.values()].some((o) => o !== lt && o.fire);
+        // a short tap on the look area (not a drag): "next" while spectating
+        if (lt && !lt.fire && performance.now() - lt.t0 < 300 && Math.hypot(t.clientX - lt.x0, t.clientY - lt.y0) < 12) this.emit('tapLook');
         this.lookTouches.delete(t.identifier);
       }
     };

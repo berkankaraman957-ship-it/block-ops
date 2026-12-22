@@ -296,7 +296,7 @@ export class HUD {
       vb.appendChild(b);
     }
     const rows = (m.stats || []).slice().sort((a, b) => b.k - a.k || b.dmg - a.dmg).map((p) =>
-      `<tr><td>${p.bt ? '🤖 ' : ''}${esc(p.n)}</td><td style="color:var(--${p.t === 'T' ? 't' : 'ct'})">${p.t}</td><td>${p.k}</td><td>${p.a}</td><td>${p.d}</td>` +
+      `<tr><td>${p.bt ? '🤖 ' : ''}${esc(p.n)}</td><td style="color:var(--${p.t === 'T' ? 't' : 'ct'})">${p.t === 'T' ? 'SALDIRI' : 'SAVUNMA'}</td><td>${p.k}</td><td>${p.a}</td><td>${p.d}</td>` +
       `<td>${(p.k / Math.max(1, p.d)).toFixed(2)}</td><td>${p.dmg}</td><td>${p.k ? Math.round(100 * p.hs / p.k) : 0}%</td><td>${p.mv || 0}</td></tr>`).join('');
     $('endRows').innerHTML = rows;
     $('endNext').textContent = 'En çok oyu alan harita oynanır (eşitlikte ilk seçenek) — ısınma birazdan başlıyor';

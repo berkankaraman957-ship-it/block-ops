@@ -377,11 +377,11 @@ class Game {
   }
 
   // ---------------------------------------------------------------- blocking / reporting
-  blockKey(id) { const r = this.rosterMap.get(id); return r ? (r.ac ? 'a:' + r.ac : 'n:' + r.n) : null; }
+  blockKey(id) { const r = this.rosterMap.get(id); return r ? (r.bk ? 'b:' + r.bk : 'n:' + r.n) : null; }
   isBlockedId(id) { const k = this.blockKey(id); return !!(k && this.blocked.has(k)); }
   isBlockedName(name) {
     if (this.blocked.has('n:' + name)) return true;
-    for (const r of this.rosterMap.values()) if (r.n === name && r.ac && this.blocked.has('a:' + r.ac)) return true;
+    for (const r of this.rosterMap.values()) if (r.n === name && r.bk && this.blocked.has('b:' + r.bk)) return true;
     return false;
   }
   toggleBlock(id) {
@@ -424,7 +424,8 @@ class Game {
   bindUI() {
     this.buildMenu();
     const s = this.settings;
-    $('inName').value = s.name || ('Oyuncu' + Math.floor(Math.random() * 900 + 100));
+    if (!s.name) { s.name = 'Oyuncu' + Math.floor(Math.random() * 900 + 100); saveSettings(s); }   // keep the first random name
+    $('inName').value = s.name;
     $('inRoom').value = s.room || '';
     $('inBots').value = s.bots;
     $('inServer').value = s.server || (window.BLOCKOPS_CONFIG && window.BLOCKOPS_CONFIG.serverUrl) || '';
@@ -482,10 +483,12 @@ class Game {
     $('btnLeave').addEventListener('click', () => this.leave());
     $('chatInput').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
-        const v = e.target.value.trim();
-        if (v && this.net) this.net.emit('chat', { m: v, team: this.chatTeam ? 1 : 0 });
+        let v = e.target.value.trim(), team = this.chatTeam;
+        if (v.startsWith('/')) { team = true; v = v.slice(1).trim(); }   // "/mesaj" = team chat (works on phones too)
+        if (v && this.net) this.net.emit('chat', { m: v, team: team ? 1 : 0 });
         this.closeChat();
       } else if (e.key === 'Escape') this.closeChat();
+      else if (e.key === 'Tab') e.preventDefault();   // focus must not leave the open chat box
       e.stopPropagation();
     });
   }
@@ -508,7 +511,8 @@ class Game {
     I.on('scope', () => this.toggleScope());
     I.on('buy', () => this.toggleBuy());
     I.on('scoreboard', (on) => { if (this.inGame) this.hud.setScoreboard(on); });
-    I.on('teamMenu', () => { if (this.inGame) this.setPaused(true); });
+    I.on('teamMenu', () => { if (this.inGame && !this.endOpen) this.setPaused(!this.paused); });
+    I.on('tapLook', () => { if (this.inGame && !this.alive && !this.paused) this.nextSpectate(); });
     I.on('stats', () => { this.showStats = !this.showStats; $('stats').classList.toggle('hidden', !this.showStats); });
     I.on('chat', () => { if (this.inGame && !this.chatOpen) this.openChat(false); });
     I.on('teamChat', () => { if (this.inGame && !this.chatOpen) this.openChat(true); });
@@ -521,7 +525,7 @@ class Game {
       if (!this.inGame) return;
       if (this.hud.buyOpen) { this.toggleBuy(false); return; }
       if (this.chatOpen) { this.closeChat(); return; }
-      if (isTouch) this.setPaused(!this.paused);
+      if (isTouch || this.paused) this.setPaused(!this.paused);   // Esc also closes the pause menu
     });
     I.on('lockchange', (locked) => {
       if (!this.inGame || isTouch) return;
@@ -535,6 +539,7 @@ class Game {
 
   setPaused(p, fromLock) {
     this.paused = p;
+    if (p && !fromLock && !isTouch) this.input.releaseLock();   // M used to open the menu with the mouse still captured
     $('pause').classList.toggle('hidden', !p);
     $('pauseRoom').textContent = 'Oda kodu: ' + this.roomId;
     if (p) this.renderPausePlayers();
@@ -542,15 +547,18 @@ class Game {
     if (!p && !fromLock && !isTouch) this.input.requestLock();
   }
   updateInputEnabled() {
-    this.input.enabled = this.inGame && !this.paused && !this.hud.buyOpen && !this.chatOpen;
+    this.input.enabled = this.inGame && !this.paused && !this.hud.buyOpen && !this.chatOpen && !this.endOpen;
+    this.input.inGame = this.inGame;
+    document.body.classList.toggle('in-game', !!this.inGame);
     $('touch').classList.toggle('ingame', this.inGame && !this.paused && !this.hud.buyOpen);
   }
   openChat(team) {
+    if (this.paused || this.endOpen) return;
     this.chatOpen = true;
     this.chatTeam = !!team;
     this.input.releaseLock();
     const c = $('chatInput');
-    c.placeholder = team ? '[TAKIM] Mesaj yaz, Enter ile gönder' : '[HERKES] Mesaj yaz, Enter ile gönder (U: takım)';
+    c.placeholder = team ? '[TAKIM] Mesaj yaz, Enter ile gönder' : isTouch ? '[HERKES] Mesaj yaz · başına / koyarsan sadece takıma' : '[HERKES] Mesaj yaz, Enter ile gönder (U ya da başına /: takım)';
     c.classList.remove('hidden'); c.value = ''; c.focus();
     this.updateInputEnabled();
   }
@@ -563,6 +571,7 @@ class Game {
   }
   toggleBuy(force) {
     if (!this.inGame) return;
+    if ((this.paused || this.endOpen) && force !== false) return;
     const open = force === undefined ? !this.hud.buyOpen : force;
     if (open && !(this.you && this.you.cb)) { this.hud.centerMsg('Şu an satın alma yapamazsın (bölge/süre)', 2000); return; }
     this.hud.setBuyOpen(open);
@@ -707,9 +716,9 @@ class Game {
       if (md.respawn) this.hud.big(md.icon + ' ' + md.label, md.freeBuy ? '[B] ile istediğin silahı bedava al' : 'Her leş = yeni silah · son silah bıçak', '', 3200);
       else if (md.loadout === 'duel' && m.set) this.hud.big('RAUNT ' + m.rd, 'Silahlar: ' + m.set.filter(Boolean).map((w) => WEAPONS[w].name).join(' + '), '', 2600);
       else if (md.loadout === 'knife') this.hud.big('RAUNT ' + m.rd, '🔪 Sadece bıçak!', '', 2600);
-      else this.hud.big('RAUNT ' + m.rd, 'Hazırlık süresi — [B] ile market', '', 2600);
+      else this.hud.big('RAUNT ' + m.rd, 'Hazırlık süresi — ' + (isTouch ? '$ butonu' : '[B]') + ' ile market', '', 2600);
       this.sfx.roundStart();
-      if (m.carrier === this.myId) this.hud.centerMsg('💣 Bomba sende! Bir bölgeye (A/B) git ve E tuşuna basılı tut.', 6000);
+      if (m.carrier === this.myId) this.hud.centerMsg('💣 Bomba sende! Bir bölgeye (A/B) git ve ' + (isTouch ? 'E butonuna' : 'E tuşuna') + ' basılı tut.', 6000);
       this.unacked = []; this.recoilIdx = 0;
       this.reloadUntil = 0; this.vm.cancelReload(); this.scoped = 0;
     });
@@ -721,11 +730,12 @@ class Game {
       this.endOpen = true;
       this.input.releaseLock();
       this.hud.endScreen(m, true);
+      this.updateInputEnabled();   // no walking around behind the results screen
       this.sfx.roundEnd(m.w === this.myTeam);
       this.vibrate(m.w === this.myTeam ? [40, 60, 40, 60, 120] : 200);
       clearTimeout(this._endT);
       this._endT = setTimeout(() => {
-        this.hud.endScreen(null, false); this.endOpen = false;
+        this.hud.endScreen(null, false); this.endOpen = false; this.updateInputEnabled();
         if (this.inGame && !isTouch && !this.paused) this.hud.centerMsg('Devam etmek için ekrana tıkla', 3000);
       }, (CONFIG.ROUND.GAMEOVER - 0.5) * 1000);
     });
@@ -739,7 +749,8 @@ class Game {
     n.on('bomb', (m) => this.onBombEvent(m));
     n.on('buyr', (r) => { this.hud.buyResult(r); this.sfx.ui(r.ok); });
     n.on('msg', (m) => this.hud.centerMsg(m.text, 4000));
-    n.on('chat', (m) => { if (this.isBlockedName(m.n)) return; this.hud.chat(m); this.sfx.ui(true); });
+    n.on('chat', (m) => { if (m.i ? this.isBlockedId(m.i) : this.isBlockedName(m.n)) return; this.hud.chat(m); this.sfx.ui(true); });
+    n.on('killinfo', (m) => { this.killInfo = m; if (this.killcam && this.killcam.killer === m.k) this.killcam.kh = m.kh; });
     n.on('rtc', (m) => this.voice.onSignal(m));
     n.on('talk', (m) => { if (m.on) this.talkers.set(m.i, m.n); else this.talkers.delete(m.i); this.renderVoice(); });
     n.on('picked', (m) => { this.sfx.draw(); this.hud.centerMsg('Alındı: ' + (WEAPONS[m.w] ? WEAPONS[m.w].name : m.w), 1500); });
@@ -757,10 +768,7 @@ class Game {
     // ragdoll direction (away from the killer) + helmet pop on helmeted headshots
     const victimPos = k.v === this.myId ? [this.me.x, this.me.y, this.me.z] : (this.remotes.get(k.v) && this.remotes.get(k.v).state ? [this.remotes.get(k.v).state.x, this.remotes.get(k.v).state.y, this.remotes.get(k.v).state.z] : null);
     let dir = null;
-    if (victimPos && k.kx !== null && k.kx !== undefined && k.k !== k.v) {
-      const dx = victimPos[0] - k.kx, dz = victimPos[2] - k.kz, l = Math.hypot(dx, dz) || 1;
-      dir = [dx / l, dz / l];
-    }
+    if (Array.isArray(k.rd)) dir = [+k.rd[0] || 0, +k.rd[1] || 0];   // away from the killer
     const r = this.remotes.get(k.v);
     if (r) {
       r.deadAt = now;
@@ -776,7 +784,7 @@ class Game {
       this.vibrate(220);
       const md = S.MODES[this.mode] || S.MODES.comp;
       if (this.settings.killcam && k.k && k.k !== this.myId && this.remotes.has(k.k) && !md.respawn && this.phase !== 'gameover') {
-        this.killcam = { killer: k.k, name: k.kn, team: k.kt, w: k.w, hs: k.hs, kh: k.kh, start: now, deathT: this.net.serverNow() };
+        this.killcam = { killer: k.k, name: k.kn, team: k.kt, w: k.w, hs: k.hs, kh: this.killInfo && this.killInfo.k === k.k ? this.killInfo.kh : '?', start: now, deathT: this.net.serverNow() };
       }
     } else if (k.k === this.myId && k.v !== this.myId) this.vibrate(25);
   }
@@ -828,7 +836,12 @@ class Game {
     this.smokes = m.sm ? m.sm.map(([id, x, y, z, t0]) => ({ id, x, y, z, t0 })) : [];
     this.fires = m.f ? m.f.map(([id, x, y, z, t0]) => ({ id, x, y, z, t0 })) : [];
     this.phase = m.ph; this.phaseEnd = m.pe; this.round = m.rd; this.score = m.sc; this.bombState = m.b;
-    if (m.r) { this.hud.setRoster(m.r); this.rosterMap = new Map(m.r.map((p) => [p.i, p])); }
+    if (m.r) {
+      this.hud.setRoster(m.r); this.rosterMap = new Map(m.r.map((p) => [p.i, p]));
+      // voice links only ever with current teammates
+      const me = this.rosterMap.get(this.myId);
+      if (me && this.voice && this.voice.peers) for (const id of [...this.voice.peers.keys()]) { const q = this.rosterMap.get(id); if (!q || q.t !== me.t) this.voice.close(id); }
+    }
     const y = m.y;
     const prevTeam = this.myTeam;
     this.you = y;
@@ -1021,7 +1034,7 @@ class Game {
     const seq = ++this.shotSeq;
     const dirs = S.shotDirections(w, this.yaw, this.pitch, recoil, spread, this.myNum, seq);
     const renderT = this.net.serverNow() - this.interpDelay;
-    this.net.emit('shoot', { seq, yaw: +this.yaw.toFixed(5), pitch: +this.pitch.toFixed(5), ri: +idx.toFixed(3), t: Math.round(renderT) });
+    this.net.emit('shoot', { seq, yaw: +this.yaw.toFixed(5), pitch: +this.pitch.toFixed(5), t: Math.round(renderT) });
     this.recoilIdx = idx + 1;
     this.lastFireLocal = now;
     if (!w.melee) this.unacked.push({ seq, t: now });
@@ -1777,6 +1790,7 @@ if (!isNativeApp) {
 // ---------------------------------------------------------------------------
 // BOOT
 // ---------------------------------------------------------------------------
+$('btnFatalReload').addEventListener('click', () => location.reload());   // (no inline handlers: CSP)
 setTimeout(() => window.__splash && window.__splash.finish(), 12000);
 try {
   window.game = new Game();

@@ -15,7 +15,7 @@ export class Friends {
     this.g = game;
     let id = load('blockops.identity', null);
     const rand = (n, abc) => { const r = new Uint32Array(n); (window.crypto || window.msCrypto).getRandomValues(r); return Array.from(r, (x) => abc[x % abc.length]).join(''); };
-    if (!id || !id.code) id = { code: rand(7, ALPHABET) };
+    if (!id || !id.code) { id = { code: rand(7, ALPHABET) }; try { localStorage.setItem('blockops.freshId', '1'); } catch (e) { /* ignore */ } }
     // secret account token (never shown to others): makes the code a real, persistent account
     if (!id.token) { id.token = rand(32, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'); }
     save('blockops.identity', id);
@@ -38,7 +38,7 @@ export class Friends {
       this.socket = window.io(url || undefined, { transports: ['websocket'], reconnection: true, reconnectionDelay: 3000, forceNew: true });
     } catch (e) { return; }
     const s = this.socket;
-    s.on('connect', () => { s.emit('hello', { code: this.code, token: this.token, name: this.myName }); this.refresh(); if (this.g.account) this.g.account.auth(); });
+    s.on('connect', () => { s.emit('hello', { code: this.code, token: this.token, name: this.myName , friends: this.list.map((f) => f.code) }); this.refresh(); if (this.g.account) this.g.account.auth(); });
     s.on('disconnect', () => { if (this.g.account) this.g.account.onDisconnect(); this.party = null; this.renderParty(); });
     s.on('friends:request', (m) => this.onRequest(m));
     s.on('friends:invite', (m) => this.onInvite(m));
@@ -56,7 +56,9 @@ export class Friends {
     clearInterval(this._poll);
     this._poll = setInterval(() => this.refresh(), 10000);
   }
-  rename() { if (this.socket && this.socket.connected) this.socket.emit('hello', { code: this.code, token: this.token, name: this.myName }); }
+  /** the server shows our room only to people on our list */
+  syncList() { if (this.socket && this.socket.connected) this.socket.emit('friends:list', { friends: this.list.map((f) => f.code) }); }
+  rename() { if (this.socket && this.socket.connected) this.socket.emit('hello', { code: this.code, token: this.token, name: this.myName , friends: this.list.map((f) => f.code) }); }
 
   refresh() {
     if (!this.socket || !this.socket.connected || !this.list.length) { this.render(); return; }
@@ -75,6 +77,7 @@ export class Friends {
     if (this.list.some((f) => f.code === code)) return 'Zaten listende';
     this.list.push({ code, name: name || code });
     save('blockops.friends', this.list);
+    this.syncList();
     if (this.socket && this.socket.connected) this.socket.emit('friends:request', code);
     this.refresh();
     return null;
@@ -82,6 +85,7 @@ export class Friends {
   remove(code) {
     this.list = this.list.filter((f) => f.code !== code);
     save('blockops.friends', this.list);
+    this.syncList();
     this.render();
   }
   partyInvite(code) {
@@ -155,9 +159,15 @@ export class Friends {
       if (navigator.share && this.g.isTouch) navigator.share({ text }).catch(() => {});
     });
     const doAdd = () => {
-      const err = this.add($('inFriend').value);
-      $('friendErr').textContent = err || '';
-      if (!err) $('inFriend').value = '';
+      const code = String($('inFriend').value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const finish = (exists) => {
+        if (!exists) { $('friendErr').textContent = 'Bu koda ait bir oyuncu bulunamadı'; return; }
+        const err = this.add(code);
+        $('friendErr').textContent = err || '';
+        if (!err) $('inFriend').value = '';
+      };
+      if (code.length >= 6 && this.socket && this.socket.connected) this.socket.emit('friends:exists', code, finish);
+      else finish(true);
     };
     $('btnAddFriend').addEventListener('click', doAdd);
     $('inFriend').addEventListener('keydown', (e) => { if (e.key === 'Enter') doAdd(); e.stopPropagation(); });

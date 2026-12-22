@@ -284,7 +284,8 @@ body.touch .kf { font-size: 11px; padding: 3px 7px; }
 body.touch .kf:nth-last-child(n+5) { display: none; }
 /* landscape phones: the scope / fire column starts right under the killfeed → keep it to 2 lines */
 @media (max-height: 480px) { body.touch .kf:nth-last-child(n+3) { display: none; } }
-body.touch #weaponBox { right: calc(260px + var(--safe-r)); }
+/* phones: weapon / ammo box sits bottom-centre, clear of the right-hand button cluster */
+body.touch #weaponBox { right: auto; left: 50%; transform: translateX(-50%); align-items: center; text-align: center; }
 body.touch .vital { font-size: 20px; min-width: 76px; padding: 4px 9px 7px; }
 body.touch #ammo { font-size: 24px; }
 body.touch #buyHint, body.touch .help { display: none; }
@@ -576,3 +577,19 @@ button.mini { padding: 4px 9px; font-size: 10.5px; }
   .stat-grid { grid-template-columns: repeat(5, 1fr); gap: 5px; }
   .stat-grid b { font-size: 13px; }
 }
+
+/* phone held upright in a match: ask to rotate instead of showing a crushed HUD */
+#rotateHint { display: none; position: fixed; inset: 0; z-index: 9000; background: rgba(8, 11, 16, .96); color: #fff;
+  flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; padding: 30px;
+  font: 700 18px var(--font); }
+#rotateHint .ic { font-size: 54px; animation: rot 1.6s ease-in-out infinite; }
+@keyframes rot { 0%, 30% { transform: rotate(0); } 60%, 100% { transform: rotate(90deg); } }
+@media (orientation: portrait) { body.touch.in-game #rotateHint { display: flex; } }
+@media (orientation: portrait) and (pointer: coarse) {
+  .map-cards { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)) !important; }
+  h3.sec { flex-wrap: wrap; }
+  h3.sec small { flex-basis: 100%; letter-spacing: normal; order: 3; }
+}
+/* profile / store / settings / friends: readable cards over the bright 3-D backdrop */
+#menu:not([data-tab="play"]) .menu-main { background: linear-gradient(90deg, rgba(8, 11, 16, .92) 0, rgba(8, 11, 16, .86) 75%, rgba(8, 11, 16, .55) 100%); }
+a[href="privacy.html"] { color: var(--acc); }

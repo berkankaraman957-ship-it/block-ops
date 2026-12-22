@@ -220,7 +220,7 @@
   /** rank-point change for one ranked match */
   function rankDelta(result, kills, deaths, mvps) {
     if (result === 'abandon') return -25;
-    const perf = Math.max(-5, Math.min(8, kills - deaths)) + mvps * 2;
+    const perf = Math.max(-5, Math.min(8, kills - deaths)) + Math.min(5, mvps | 0) * 2;
     if (result === 'win') return Math.round(22 + perf);
     if (result === 'loss') return Math.round(-18 + perf * 0.5);
     return Math.round(perf * 0.5);
@@ -228,6 +228,8 @@
 
   /** weapons that can carry a skin (all guns + knife) */
   function skinnable(WEAPONS) { return Object.keys(WEAPONS).filter((id) => !WEAPONS[id].grenade && BY_WEAPON[id]); }
+
+  for (const t of [RARITY, SKINS, BY_WEAPON, AGENTS, COLLECTIONS]) Object.setPrototypeOf(t, null);
 
   return { RARITY, SKINS, COLLECTIONS, skinsFor, AGENTS, COIN_PACKS, XP, COINS, RANKS, xpForLevel, levelFromXp, rankOf, rankDelta, skinnable };
 });

@@ -192,7 +192,16 @@ class BotBrain {
 
       if (now > this.strafeUntil) { this.strafeDir = Math.random() < 0.5 ? -1 : 1; this.strafeUntil = now + rand(300, 900); }
       const cw = WEAPONS[room.currentWeaponId(p)];
-      if (cw.melee) mz = 1;
+      if (cw.melee) {
+        mz = 1;
+        // knife fights: a crate between two bots used to freeze both forever (sight line clear,
+        // path blocked). No progress for ~0.8 s → hop and side-step around it.
+        if (now > (this.meleeCheckAt || 0)) {
+          if (this.meleeLastDist !== undefined && seen.dist > 2 && this.meleeLastDist - seen.dist < 0.3) this.meleeUnstickUntil = now + 700;
+          this.meleeLastDist = seen.dist; this.meleeCheckAt = now + 800;
+        }
+        if (now < (this.meleeUnstickUntil || 0)) { b |= BTN.JUMP; mx = this.strafeDir; }
+      }
       const shooting = now >= this.reactAt && now >= this.burstPauseUntil && err < 0.12 + (cw.melee ? 0.5 : 0);
       if (!shooting && !cw.melee && Math.random() < sk.strafe) mx = this.strafeDir;
       if (cw.pellets > 1 && seen.dist > 8) mz = 1;                 // shotguns close the gap

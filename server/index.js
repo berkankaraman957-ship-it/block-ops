@@ -176,16 +176,22 @@ function cleanRoomCode(code) {
   return String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 }
 // control characters, zero-width and text-direction marks: used for impersonation / invisible names
-// eslint-disable-next-line no-control-regex -- stripping control characters is the point
-const INVISIBLE_RE = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]', 'g');
-function cleanName(name) {
+// (also blank-looking letters: Hangul fillers, Braille blank, Mongolian vowel separator, variation selectors)
+// eslint-disable-next-line no-control-regex, no-misleading-character-class -- stripping these is the point
+const INVISIBLE_RE = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180e\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\u2800\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0]', 'g');
+const BOT_PREFIX = /^[bвβ8][oоο0][tтτ7](\s|[._-]|$)/i;   // BOT, B0T, ΒΟΤ, ВОТ …
+/** a usable player name, or '' when nothing presentable is left */
+function nameOrEmpty(name) {
   let n = String(name || '').normalize('NFKC')
     .replace(INVISIBLE_RE, '')   // invisible / direction tricks
     .replace(/[<>&"'`\\]/g, '').replace(/\s+/g, ' ').trim();
-  n = n.replace(/^bot(\s|$)/i, '').trim().slice(0, 16);   // "BOT …" is reserved for bots
-  if (profanity(n).flagged) n = '';                          // offensive names fall back to a random one
-  return n || 'Oyuncu' + Math.floor(Math.random() * 900 + 100);
+  while (BOT_PREFIX.test(n)) n = n.replace(BOT_PREFIX, '').trim();   // "BOT …" is reserved for bots
+  n = n.slice(0, 16).trim();
+  if (!/[\p{L}\p{N}]/u.test(n)) n = '';     // only symbols / blanks left
+  if (profanity(n).flagged) n = '';         // offensive names are refused
+  return n;
 }
+function cleanName(name) { return nameOrEmpty(name) || 'Oyuncu' + Math.floor(Math.random() * 900 + 100); }
 function newRoomCode() {
   let c;
   do { c = Math.random().toString(36).slice(2, 7).toUpperCase(); } while (rooms.has(c));
@@ -204,10 +210,18 @@ function roomOpts(data) {
 const MAX_CONN_PER_IP = +process.env.MAX_CONN_PER_IP || 12;
 const MAX_ROOMS_PER_IP = +process.env.MAX_ROOMS_PER_IP || 3;
 const connPerIp = new Map();
+// Render's proxy APPENDS the address it saw to X-Forwarded-For, so everything before the last
+// TRUSTED_PROXY_HOPS entries was written by the client and can be anything. Count from the end.
+// TRUSTED_PROXY_HOPS=0 ignores the header (direct exposure / local play).
+const PROXY_HOPS = process.env.TRUSTED_PROXY_HOPS != null ? Math.max(0, +process.env.TRUSTED_PROXY_HOPS | 0) : (process.env.RENDER ? 1 : 0);
+let xffSeen = 0;
 function ipOf(socketOrReq) {
   const h = (socketOrReq.handshake || socketOrReq).headers || {};
-  const fwd = String(h['x-forwarded-for'] || '').split(',')[0].trim();   // Render sits behind a proxy
-  return fwd || (socketOrReq.handshake ? socketOrReq.handshake.address : (socketOrReq.socket && socketOrReq.socket.remoteAddress)) || '?';
+  const direct = (socketOrReq.handshake ? socketOrReq.handshake.address : (socketOrReq.socket && socketOrReq.socket.remoteAddress)) || '?';
+  if (!PROXY_HOPS) return direct;
+  const chain = String(h['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (xffSeen < 3 && chain.length) { xffSeen++; console.log('[net] x-forwarded-for entries:', chain.length); }   // shape only, no addresses
+  return chain.length >= PROXY_HOPS ? chain[chain.length - PROXY_HOPS] : direct;
 }
 // new accounts per network: 6 per 10 minutes (sockets are free, so a per-socket limit meant nothing)
 const newAcctByIp = new Map();
@@ -222,6 +236,9 @@ function accountCreator(ip) {
     return true;
   };
 }
+// reports survive reconnects: (reporter, target) once a day, 10 per network per 10 minutes
+const reportedRecently = new Map();
+const reportsByIp = new Map();
 function roomsOwnedBy(ip) { let n = 0; for (const r of rooms.values()) if (r.ownerIp === ip) n++; return n; }
 
 function getRoom(code, data, ip) {
@@ -233,9 +250,13 @@ function getRoom(code, data, ip) {
   const id = code || newRoomCode();
   const room = new Room(io, id, (r) => {
     // destroy shortly after last human leaves (allows quick reconnects)
-    setTimeout(() => {
-      if (r.humanCount() === 0 && rooms.get(r.id) === r) { r.destroy(); rooms.delete(r.id); console.log('[room] closed', r.id); }
-    }, 15000);
+    // (kept a little longer while a dropped player may still come back)
+    const check = () => {
+      if (r.humanCount() !== 0 || rooms.get(r.id) !== r) return;
+      if (r.leavers && r.leavers.size) { setTimeout(check, 5000); return; }
+      r.destroy(); rooms.delete(r.id); console.log('[room] closed', r.id);
+    };
+    setTimeout(check, 15000);
   }, roomOpts(data || {}));
   room.ownerIp = ip || null;
   room.createdFresh = true;
@@ -359,8 +380,11 @@ io.on('connection', (socket) => {
     data = data || {};
     // optional account login for persistent progress (never blocks playing if the DB is down)
     let profile = null;
+    const askedName = nameOrEmpty(data.name);
+    const nameRejected = !!String(data.name || '').trim() && !askedName;
     if (data.code && data.token) {
-      const a = await store.auth(cleanCode(data.code), data.token, cleanName(data.name), accountCreator(ip)).catch(() => null);
+      // a refused / empty name never overwrites the account's name
+      const a = await store.auth(cleanCode(data.code), data.token, askedName, accountCreator(ip)).catch(() => null);
       if (a && a.ok) { acct = cleanCode(data.code); profile = a.profile; }
     }
     socket._joining = false;
@@ -369,20 +393,43 @@ io.on('connection', (socket) => {
     const code = cleanRoomCode(data.room);
     // ranked is matchmade only: a private ranked room let a player farm rank against an empty side
     if (code && data.mode === 'ranked' && !rooms.has(code)) return ack({ ok: false, err: 'Dereceli maçlar sadece hızlı eşleşmeyle oynanır' });
-    const r = code ? getRoom(code, data, ip) : quickMatchRoom(data, ip);
+    // The newest connection of an account wins: an old (often half-open, dropped Wi-Fi) one is closed
+    // instead of locking the player out. In a running match that puts it in the grace period…
+    if (acct) for (const x of rooms.values()) for (const q of [...x.players.values()]) {
+      if (q.acct !== acct || !q.socket) continue;
+      const old = q.socket;
+      if (old.data) old.data.replaced = true;
+      x.removePlayer(q.id);
+      old.emit('msg', { text: 'Bu hesapla başka bir yerden bağlanıldı' });
+      old.disconnect(true);
+    }
+    // …and a player in the grace period goes straight back into their match
+    let back = null;
+    if (acct) for (const x of rooms.values()) if (x.hasLeaver(acct)) { back = x; break; }
+    const r = back || (code ? getRoom(code, data, ip) : quickMatchRoom(data, ip));
     if (r === 'limit') return ack({ ok: false, err: 'Bu ağdan çok fazla oda açıldı, birini kapatıp tekrar dene' });
     if (!r) return ack({ ok: false, err: 'Sunucu dolu' });
     const fresh = r.createdFresh; r.createdFresh = false;
     if (code && fresh) r.isPrivate = true;           // only the creator makes a room private
-    if (r.mode.ranked && !acct) return ack({ ok: false, err: 'Dereceli için hesap gerekli' });
-    // one account = one player: several sockets used to collect the match reward several times
+    // a refused join must not leave the room it just created behind: nobody would ever leave it,
+    // so its close timer never ran and orphans filled the server up
+    const bail = (err) => {
+      if (fresh && r.humanCount() === 0 && rooms.get(r.id) === r) { r.destroy(); rooms.delete(r.id); }
+      return ack({ ok: false, err });
+    };
+    if (r.mode.ranked && !acct) return bail('Dereceli için hesap gerekli');
+    // one account = one player (several sockets used to collect a match reward several times)
     if (acct) for (const x of rooms.values()) for (const q of x.players.values()) {
-      if (q.acct === acct) return ack({ ok: false, err: 'Bu hesap zaten bir maçta (diğer sekmeyi kapat)' });
+      if (q.acct === acct) return bail('Bu hesap zaten bir maçta (diğer sekmeyi kapat)');
     }
-    if (r.humanCount() >= r.perTeam * 2) return ack({ ok: false, err: `Oda dolu (${r.perTeam * 2}/${r.perTeam * 2})` });
+    if (r.humanCount() >= r.perTeam * 2) return bail(`Oda dolu (${r.perTeam * 2}/${r.perTeam * 2})`);
+    // a running ranked match takes nobody new (quick match skips those already; a room code must too)
+    if (r.mode.ranked && !fresh && r.matchRunning() && !r.hasLeaver(acct)) return bail('Bu dereceli maç başladı, hızlı eşleşmeyle yeni bir maça gir');
     room = r;
-    player = room.addHuman(socket, cleanName(data.name));
+    player = room.addHuman(socket, askedName || (profile && nameOrEmpty(profile.name)) || cleanName(''));
     if (acct) store.pin(acct);
+    if (acct && profile) player.acct = acct;
+    const rejoined = acct ? room.restoreLeaver(player, acct) : false;
     if (profile) {
       player.acct = acct;
       player.equip = Object.assign({}, profile.equipped);
@@ -390,7 +437,8 @@ io.on('connection', (socket) => {
       player.rankId = profile.rank.id;
     }
     // bots only for the player who just opened the room, before its match starts
-    if (data.bots && fresh && !room.matchRunning()) {
+    // (not in ranked: the server fills ranked sides evenly itself when the match starts)
+    if (data.bots && fresh && !room.matchRunning() && !room.mode.ranked) {
       const n = Math.max(0, Math.min(9, data.bots | 0));
       for (let i = 0; i < n; i++) room.addBot();
     }
@@ -398,7 +446,7 @@ io.on('connection', (socket) => {
     // drag someone's whole party into their room
     gameCode = acct || null;
     if (gameCode && presence.has(gameCode)) presence.get(gameCode).room = room.id;
-    ack({ ok: true, ...room.initPayload(player), account: !!profile });
+    ack({ ok: true, ...room.initPayload(player), account: !!profile, nameRejected, rejoined });
     room.broadcastMsg(`${player.name} odaya katıldı`);
     // party leader joined a match → bring the party along
     const pid = gameCode && partyOf.get(gameCode);
@@ -447,10 +495,19 @@ io.on('connection', (socket) => {
     if (!target || target === player || target.isBot) return;
     const REASONS = ['Hile şüphesi', 'Küfür / hakaret', 'Takım arkadaşına zarar', 'Uygunsuz isim', 'Oyunu sabote etme'];
     const reason = REASONS.includes(String(data.reason)) ? String(data.reason) : 'Diğer';
-    player.reported = player.reported || new Set();
-    if (player.reported.has(target.id)) { socket.emit('msg', { text: 'Bu oyuncuyu zaten bildirdin' }); return; }
-    player.reported.add(target.id);
-    store.report({ reporter: acct || 'misafir:' + ip, target: target.acct || '', targetName: target.name, reason, room: room.id });
+    const reporter = acct || 'misafir:' + ip;
+    const key = reporter + '|' + (target.acct || target.name) ;
+    const now = Date.now();
+    if (reportedRecently.has(key) && now - reportedRecently.get(key) < 86400000) { socket.emit('msg', { text: 'Bu oyuncuyu zaten bildirdin' }); return; }
+    // per network as well: reconnecting reset the per-socket limit
+    const ipE = reportsByIp.get(ip) || { n: 0, t: now };
+    if (now - ipE.t > 600000) { ipE.n = 0; ipE.t = now; }
+    if (ipE.n >= 10) { socket.emit('msg', { text: 'Çok fazla bildirim gönderdin, biraz sonra tekrar dene' }); return; }
+    ipE.n++; reportsByIp.set(ip, ipE);
+    reportedRecently.set(key, now);
+    if (reportedRecently.size > 50000) reportedRecently.clear();
+    if (reportsByIp.size > 20000) reportsByIp.clear();
+    store.report({ reporter, target: target.acct || '', targetName: target.name, reason, room: room.id });
     socket.emit('msg', { text: `${target.name} bildirildi. Teşekkürler — moderasyon inceleyecek.` });
   });
 
@@ -471,12 +528,18 @@ io.on('connection', (socket) => {
   });
   socket.on('addBot', (team) => {
     if (!player || !actionLimit()) return;
-    if (room.mode.ranked && room.matchRunning()) { socket.emit('msg', { text: 'Dereceli maç başladıktan sonra bot eklenemez' }); return; }
+    if (room.mode.ranked) { socket.emit('msg', { text: 'Dereceli maçta botları sunucu dengeli şekilde ekler' }); return; }
+    // no stacking one side: a bot may only go to the side that is not already bigger
+    if (team === 'T' || team === 'CT') {
+      const other = team === 'T' ? 'CT' : 'T';
+      if (room.teamCount(team) > room.teamCount(other)) { socket.emit('msg', { text: 'Takımlar dengesiz olur — önce diğer takıma bot ekle' }); return; }
+    }
     if (!room.addBot(team)) socket.emit('msg', { text: 'Takım dolu, bot eklenemedi' });
   });
   socket.on('kickBots', () => {
     if (!player || !actionLimit()) return;
     // kicking the enemy bots mid-match would hand out free round wins, XP, coins and rank points
+    if (room.mode.ranked) { socket.emit('msg', { text: 'Dereceli maçta botlar atılamaz' }); return; }
     if (room.matchRunning()) { socket.emit('msg', { text: 'Botlar sadece ısınma sırasında atılabilir' }); return; }
     room.kickBots();
   });
@@ -508,6 +571,7 @@ io.on('connection', (socket) => {
     // receive their invites / party. A DB outage ('db') must not break friends, so only a
     // definite mismatch is rejected.
     const a = await store.auth(code, String((data && data.token) || ''), data && data.name ? cleanName(data.name) : '', accountCreator(ip)).catch(() => ({ ok: false, err: 'db' }));
+    if (!a.ok && a.err === 'limit') { socket.emit('party:error', 'Arkadaş sistemi: bu ağdan kısa sürede çok fazla yeni hesap açıldı, birkaç dakika sonra tekrar dene'); return; }
     if (!a.ok && a.err !== 'db') { socket.emit('party:error', 'Arkadaş sistemi: hesap anahtarı doğrulanamadı'); return; }
     if (socket.disconnected) return;
     if (a.ok) { acct = code; pinLobby(code); }
@@ -629,12 +693,13 @@ io.on('connection', (socket) => {
     clearInterval(pingTimer);
     store.unpin(lobbyPin); lobbyPin = null;
     if (myCode && presence.get(myCode) && presence.get(myCode).sid === socket.id) { presence.delete(myCode); leaveParty(myCode); }
-    if (gameCode && presence.has(gameCode) && presence.get(gameCode).room === (room && room.id)) presence.get(gameCode).room = null;
+    const replaced = !!(socket.data && socket.data.replaced);   // the same account connected again elsewhere
+    if (!replaced && gameCode && presence.has(gameCode) && presence.get(gameCode).room === (room && room.id)) presence.get(gameCode).room = null;
     if (room && player) {
       const name = player.name;
       if (player.acct) store.unpin(player.acct);
       room.removePlayer(player.id);
-      room.broadcastMsg(`${name} oyundan ayrıldı`);
+      if (!replaced) room.broadcastMsg(`${name} oyundan ayrıldı`);
     }
     room = null; player = null;
   });

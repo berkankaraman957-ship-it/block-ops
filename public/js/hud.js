@@ -325,7 +325,7 @@ export class HUD {
         const b = document.createElement('button');
         b.className = 'buyitem';
         b.dataset.id = id;
-        const tag = it.team ? ` <small style="color:${it.team === 'T' ? 'var(--t)' : 'var(--ct)'}">${it.team}</small>` : '';
+        const tag = it.team ? ` <small style="color:${it.team === 'T' ? 'var(--t)' : 'var(--ct)'}">${it.team === 'T' ? 'SALDIRI' : 'SAVUNMA'}</small>` : '';
         const img = WEAPONS[id] ? `<img src="${weaponIcon(id)}" alt="">` : `<img alt="" style="visibility:hidden">`;
         b.innerHTML = `${img}<span class="nm">${it.name}${tag}</span><span class="p">$${it.price}</span>`;
         b.addEventListener('click', () => this.g.buy(id));

@@ -19,6 +19,8 @@ const COS = require('../shared/cosmetics.js');
 const RESPAWN_MS = 2000, PROTECT_MS = 1500, FIRE_TICK_MS = 250;
 const emptyNades = () => ({ he: 0, flash: 0, smoke: 0, molotov: 0, breach: 0 });
 const R = CONFIG.ROUND, E = CONFIG.ECON, BB = CONFIG.BOMB, GN = CONFIG.GRENADE;
+const SPEC_DELAY = 2500;   // ms a spectator lags behind live rounds
+const REJOIN_GRACE = +process.env.REJOIN_GRACE_MS || 75000;   // a dropped player may come back this long without an abandon
 
 const BOT_NAMES = ['Ayaz', 'Kartal', 'Bora', 'Toprak', 'Demir', 'Atlas', 'Poyraz', 'Tuna', 'Yiğit', 'Arda', 'Kaya', 'Alp', 'Doruk', 'Efe'];
 let numCounter = 1;
@@ -75,6 +77,7 @@ class Room {
   now() { return Date.now() - this.startTime; }
 
   destroy() {
+    this.flushLeavers();
     clearInterval(this.timer);
     this.players.clear();
     this.bots.clear();
@@ -169,6 +172,7 @@ class Room {
     if ((team === 'T' || team === 'CT') && !p.lockedTeam && this.matchRunning()) { p.lockedTeam = team; p.matchJoinAt = this.now(); }
     this.giveDefaults(p);
     if (this.phase === 'warmup' && team !== 'SPEC') { p.money = E.WARMUP_MONEY; this.spawn(p, -1); }
+    else if (this.phase === 'freeze' && !this.mode.respawn && team !== 'SPEC') this.spawn(p, -1);   // still in time for this round
     else if (this.mode.respawn && this.phase === 'live' && team !== 'SPEC') p.respawnAt = this.now() + 500;
     return true;
   }
@@ -202,13 +206,45 @@ class Room {
     const p = this.players.get(id);
     if (!p) return;
     if (p.alive) this.dropBombIfCarrier(p);
-    // leaving a running match counts as an abandon (no rewards, rank penalty in ranked)
-    if (!p.isBot && p.acct && !p.recorded && this.matchRunning()) this.recordFor(p, 'abandon');
+    if (p.socket) p.socket.leave(this.id);
+    // leaving a running match counts as an abandon (no rewards, rank penalty in ranked) — but only
+    // after a grace period: a dropped connection that comes back in time picks up where it left off.
+    // Only someone who actually played a side abandons it (a spectator who leaves did not).
+    if (!p.isBot && p.acct && !p.recorded && this.matchRunning() && p.lockedTeam) {
+      const acct = p.acct;
+      this.leavers = this.leavers || new Map();
+      const old = this.leavers.get(acct); if (old) clearTimeout(old.timer);
+      p.socket = null;
+      if (this.store && this.store.pin) this.store.pin(acct);   // keep the account loaded until it is settled
+      this.leavers.set(acct, { p, timer: setTimeout(() => { if (this.leavers.get(acct) && this.leavers.get(acct).p === p) { this.leavers.delete(acct); this.recordFor(p, 'abandon'); this.unpinLeaver(acct); } }, REJOIN_GRACE) });
+    }
     this.players.delete(id);
     this.bots.delete(id);
-    if (p.socket) p.socket.leave(this.id);
     if (this.humanCount() === 0) this.onEmpty(this);
     else if (!p.isBot) this.fillEmptyTeams();
+  }
+
+  unpinLeaver(acct) { if (this.store && this.store.unpin) this.store.unpin(acct); }
+  /** a disconnected player of this match within the grace period? */
+  hasLeaver(acct) { return !!(acct && this.leavers && this.leavers.has(acct)); }
+  /** the account came back: same side, same match stats, no abandon */
+  restoreLeaver(np, acct) {
+    const e = this.leavers && this.leavers.get(acct);
+    if (!e) return false;
+    clearTimeout(e.timer); this.leavers.delete(acct); this.unpinLeaver(acct);
+    const o = e.p;
+    for (const k of ['kills', 'deaths', 'assists', 'mvps', 'damageDealt', 'headshots', 'roundsWon', 'objective', 'gg', 'level', 'matchJoinAt']) np[k] = o[k];
+    np.lockedTeam = o.lockedTeam;
+    np.money = o.money;
+    this.assignTeam(np, o.lockedTeam);
+    np.money = o.money;
+    return true;
+  }
+  /** everyone still in the grace period is recorded as having abandoned (match over / room closing) */
+  flushLeavers() {
+    if (!this.leavers) return;
+    for (const [acct, e] of this.leavers) { clearTimeout(e.timer); this.recordFor(e.p, 'abandon'); this.unpinLeaver(acct); }
+    this.leavers.clear();
   }
 
   giveDefaults(p) {
@@ -310,6 +346,15 @@ class Room {
         b: inp.b | 0
       });
       p.lastQueuedSeq = inp.s | 0;
+      // input-stream latency: the last snapshot time the client had seen. The lowest value over a
+      // few seconds is the real round trip; a separate ping ack alone could be delayed on purpose
+      if (finite(inp.a)) {
+        const now = this.now(), lag = now - inp.a;
+        if (lag >= 0 && lag < 5000) {
+          if (!p.inLagT || now - p.inLagT > 3000) { p.inLagPrev = p.inLagCur; p.inLagCur = lag; p.inLagT = now; }
+          else if (lag < p.inLagCur) p.inLagCur = lag;
+        }
+      }
     }
     if (p.inputQueue.length > 120) p.inputQueue.splice(0, p.inputQueue.length - 120);
   }
@@ -437,6 +482,7 @@ class Room {
     if (!finite(msg.seq) || msg.seq <= p.lastShotSeq) return;
     if (!finite(msg.yaw) || !finite(msg.pitch) || Math.abs(msg.yaw) > 1000) return;
     if (now < p.drawEnd - 60 || p.reloadEnd) return;
+    if (p.planting || p.defusing) return;   // hands are busy with the bomb
     const yaw = S.wrapAngle(msg.yaw), pitch = S.clamp(msg.pitch, -1.55, 1.55);
     p.protectUntil = 0;   // shooting ends spawn protection
     if (p.slot === 4) { p.lastShotSeq = msg.seq | 0; this.throwGrenade(p, yaw, pitch, !!msg.lob); return; }
@@ -446,10 +492,10 @@ class Room {
     const interval = 60000 / w.rpm;
     // fire-rate credit: absorbs network jitter but never lets the AVERAGE rate exceed the weapon's
     // (the old "80 % of the interval" rule let every gun fire 25 % faster forever)
-    if (p.nextShotW !== ws.id) { p.nextShotW = ws.id; p.nextShot = 0; }   // per weapon (switching has its own draw delay)
-    p.nextShot = Math.max(p.nextShot || 0, now - interval * 0.5);
-    if (now < p.nextShot - interval * 0.15) return;
-    p.nextShot += interval;
+    // kept on the weapon itself, so switching away and back can't reset it;
+    // a shot may come up to 15 % early (jitter), but idle time never banks extra shots
+    if (now < (ws.nextShot || 0) - interval * 0.15) return;
+    ws.nextShot = Math.max(now, ws.nextShot || 0) + interval;
     if (!w.melee) {
       if (ws.ammo <= 0) return;
       ws.ammo--;
@@ -469,7 +515,9 @@ class Room {
     const eye = [p.x, p.y + S.eyeHeight(p), p.z];
     // lag compensation window from the latency the SERVER measured (not what the client claims):
     // half the round trip + interpolation buffer + this connection's jitter
-    const rtt = p.srvRtt == null ? 150 : p.srvRtt;
+    let rtt = p.srvRtt == null ? 150 : p.srvRtt;
+    const inLag = Math.min(p.inLagCur == null ? Infinity : p.inLagCur, p.inLagPrev == null ? Infinity : p.inLagPrev);
+    if (inLag < rtt) rtt = inLag;   // a cheat must now fake both measurements, and the cap stays 250 ms
     const maxBack = Math.min(CONFIG.MAX_REWIND_MS, rtt / 2 + 120 + (p.srvJit || 0) * 3 + 40);
     const rewindT = finite(msg.t) ? S.clamp(msg.t, now - maxBack, now) : now;
     const summary = { dealt: 0, head: false, killed: false, victims: new Set() };
@@ -486,13 +534,13 @@ class Room {
     // surroundings the bullets hit) get them, not the whole map. Teammates / spectators always.
     const shotMsg = { i: p.id, w: w.id, o: [r2(eye[0]), r2(eye[1]), r2(eye[2])], e: ends.length === 1 ? ends[0] : ends, n: normal, bt, hp: hitAny ? 1 : 0 };
     const hear2 = (w.melee ? 10 : 48) ** 2;
-    for (const q of this.players.values()) {
-      if (!q.socket) continue;
-      let send = q === p || q.team === p.team || (q.team !== 'T' && q.team !== 'CT');
-      if (!send) { const dx = q.x - p.x, dz = q.z - p.z; send = dx * dx + dz * dz < hear2; }
-      if (!send) for (const e of ends) { const dx = q.x - e[0], dz = q.z - e[2]; if (dx * dx + dz * dz < 400) { send = true; break; } }
-      if (send) q.socket.emit('shot', shotMsg);
-    }
+    this.emitFiltered('shot', shotMsg, (q) => {
+      if (q === p || q.team === p.team) return true;
+      const dx = q.x - p.x, dz = q.z - p.z;
+      if (dx * dx + dz * dz < hear2) return true;
+      for (const e of ends) { const ex = q.x - e[0], ez = q.z - e[2]; if (ex * ex + ez * ez < 400) return true; }
+      return false;
+    });
     if (ws.ammo === 0 && ws.reserve > 0 && !w.melee) p.reloadEnd = now + w.reload * 1000 + 250;
   }
 
@@ -582,11 +630,8 @@ class Room {
     };
     if (this.world.isSolid(Math.floor(g.x), Math.floor(g.y), Math.floor(g.z))) { g.x = eye[0]; g.y = eye[1]; g.z = eye[2]; }
     this.nades.push(g);
-    for (const q of this.players.values()) {   // "who threw what": heard nearby only
-      if (!q.socket) continue;
-      const dx = q.x - p.x, dz = q.z - p.z;
-      if (q.team === p.team || (q.team !== 'T' && q.team !== 'CT') || dx * dx + dz * dz < 900) q.socket.emit('throw', { i: p.id, ty: type });
-    }
+    // "who threw what": heard nearby only
+    this.emitFiltered('throw', { i: p.id, ty: type }, (q) => { const dx = q.x - p.x, dz = q.z - p.z; return q.team === p.team || dx * dx + dz * dz < 900; });
     if (this.nadeCount(p) === 0) this.switchSlot(p, p.weapons[1] ? 1 : 2, true);
     else if (!p.nades[type]) this.switchSlot(p, 4, false);
     p.drawEnd = now + 450;
@@ -596,7 +641,10 @@ class Room {
     for (let i = this.nades.length - 1; i >= 0; i--) {
       const g = this.nades[i];
       const bounced = S.stepGrenade(g, dt, this.world);
-      if (bounced) this.io.to(this.id).emit('nadeb', { x: r2(g.x), y: r2(g.y), z: r2(g.z) });
+      if (bounced) {
+        const seen = { T: this.nadeSeenBy('T', g, now), CT: this.nadeSeenBy('CT', g, now) };
+        this.emitFiltered('nadeb', { x: r2(g.x), y: r2(g.y), z: r2(g.z) }, (q) => seen[q.team]);
+      }
       const age = (now - g.t0) / 1000;
       let det = false;
       if (g.type === 'he') det = age >= GN.he.fuse;
@@ -631,7 +679,7 @@ class Room {
       for (const q of this.players.values()) {
         if (!q.alive || Math.abs(q.y - f.y) > 1.6 || Math.hypot(q.x - f.x, q.z - f.z) > cfg.radius) continue;
         if (q.id !== OWNER_ID && q.team === OWNER_TEAM && !CONFIG.FRIENDLY_FIRE) continue;
-        const r = this.dealDamage(q, owner, cfg.dps * FIRE_TICK_MS / 1000, 'legs', 'molotov');
+        const r = this.dealDamage(q, owner, cfg.dps * FIRE_TICK_MS / 1000, 'legs', 'molotov', [f.x, f.y, f.z]);
         if (owner && owner.socket && q !== owner && r.dealt > 0 && r.killed) owner.socket.emit('hitc', { d: r.dealt, hs: 0, k: 1 });
       }
     }
@@ -653,7 +701,7 @@ class Room {
         let dmg = cfg.damage * Math.pow(1 - d / cfg.radius, 1.3);
         if (q.armor > 0) { const a = Math.min(q.armor, dmg * 0.25); q.armor = Math.max(0, Math.round(q.armor - a)); dmg *= 0.55; }
         if (dmg < 1) continue;
-        const r = this.dealDamage(q, owner, dmg, 'chest', 'he');
+        const r = this.dealDamage(q, owner, dmg, 'chest', 'he', pos);
         if (owner && owner.socket && q !== owner && r.dealt > 0) owner.socket.emit('hitc', { d: Math.round(r.dealt), hs: 0, k: r.killed ? 1 : 0 });
       }
       const rr = cfg.blockRadius;
@@ -699,7 +747,7 @@ class Room {
         let dmg = cfg.damage * Math.pow(1 - d / cfg.radius, 1.1);
         if (q.armor > 0) { q.armor = Math.max(0, Math.round(q.armor - dmg * 0.2)); dmg *= 0.6; }
         if (dmg < 1) continue;
-        const r = this.dealDamage(q, owner, dmg, 'chest', 'breach');
+        const r = this.dealDamage(q, owner, dmg, 'chest', 'breach', pos);
         if (owner && owner.socket && q !== owner && r.dealt > 0) owner.socket.emit('hitc', { d: Math.round(r.dealt), hs: 0, k: r.killed ? 1 : 0 });
       }
       // blows a hole through walls (even "indestructible" ones) — never the floor or the map border
@@ -798,7 +846,7 @@ class Room {
   }
 
   /** Applies armour + difficulty modifiers. Returns {dealt, killed}. */
-  dealDamage(victim, attacker, rawDmg, part, weaponId) {
+  dealDamage(victim, attacker, rawDmg, part, weaponId, srcPos) {
     if (!victim.alive) return { dealt: 0, killed: false };
     if (attacker && attacker !== victim && attacker.team === victim.team && !CONFIG.FRIENDLY_FIRE) return { dealt: 0, killed: false };
     if (victim.protectUntil > this.now() && attacker !== victim) return { dealt: 0, killed: false };
@@ -825,7 +873,8 @@ class Room {
     }
     const killed = victim.hp <= 0;
     if (victim.socket) {
-      const from = attacker && attacker !== victim ? [r2(attacker.x), r2(attacker.z)] : null;
+      // grenades / fire point at the blast, not at the thrower (who may be anywhere by now)
+      const from = srcPos ? [r2(srcPos[0]), r2(srcPos[2])] : attacker && attacker !== victim ? [r2(attacker.x), r2(attacker.z)] : null;
       victim.socket.emit('dmg', { d: dealt, f: from, hs: part === 'head' ? 1 : 0 });
     }
     const bot = this.bots.get(victim.id);
@@ -946,6 +995,8 @@ class Room {
   }
 
   startMatch() {
+    // ranked: the server, not the players, fills both sides to full strength with bots
+    if (this.mode.ranked) for (const t of ['T', 'CT']) while (this.teamCount(t) < this.perTeam && this.addBot(t));
     this.round = 0;
     this.matchStartAt = this.now();
     this.recordedAccts = new Set();   // an account gets ONE result per match (reconnects, second sockets)
@@ -954,7 +1005,7 @@ class Room {
     const M = this.mode;
     for (const p of this.players.values()) {
       p.kills = p.deaths = p.assists = p.mvps = p.damageDealt = p.headshots = 0;
-      p.roundsWon = 0; p.gg = 0; p.recorded = false; p.dmLoad = {};
+      p.roundsWon = 0; p.objective = false; p.gg = 0; p.recorded = false; p.dmLoad = {};
       p.lockedTeam = p.team === 'T' || p.team === 'CT' ? p.team : null;
       p.matchJoinAt = this.now();
       p.money = this.diff.startMoney;
@@ -1142,6 +1193,7 @@ class Room {
       w: winner, sc: this.mode.ladder ? { T: lad('T'), CT: lad('CT') } : this.score, next, nextName: S.getMap(next).name, stats, mode: this.mode.id, hl: hl || null,
       vote: this.voteOpts.map((id) => [id, S.getMap(id).name])
     });
+    this.flushLeavers();
     const now = this.now(), length = Math.max(1, now - (this.matchStartAt || now));
     for (const p of this.players.values()) {
       const team = this.resultTeam(p);
@@ -1149,6 +1201,8 @@ class Room {
       let result = winner === 'DRAW' ? 'draw' : winner === team ? 'win' : 'loss';
       // joined for less than half the match: neither the win nor the loss is really theirs
       if (this.matchStartAt != null && p.matchJoinAt != null && p.matchJoinAt > this.matchStartAt && (now - p.matchJoinAt) / length < 0.5) result = 'draw';
+      // a win needs a part in it: AFK while bots carry the match is no win (no damage, kill or bomb work)
+      if (result === 'win' && !(p.damageDealt > 0 || p.kills > 0 || p.mvps > 0 || p.objective)) result = 'draw';
       this.recordFor(p, result);
     }
   }
@@ -1191,6 +1245,7 @@ class Room {
   plantBomb(p, site) {
     const now = this.now();
     this.bomb = { state: 'planted', x: p.x, y: p.y, z: p.z, site, plantedAt: now, explodeAt: now + BB.TIMER * 1000, defuser: null, defuseStart: 0, defuseDur: 0, planter: p.id };
+    p.objective = true;
     p.money = Math.min(E.MAX, p.money + E.PLANT_REWARD);
     p.planting = 0;
     this.io.to(this.id).emit('bomb', { e: 'planted', x: r2(p.x), y: r2(p.y), z: r2(p.z), site, by: p.name, ex: this.bomb.explodeAt });
@@ -1287,8 +1342,10 @@ class Room {
       if (M.ladder) {
         let lead = null;
         for (const p of this.players.values()) if ((p.team === 'T' || p.team === 'CT') && (!lead || p.gg > lead.gg || (p.gg === lead.gg && p.kills > lead.kills))) lead = p;
-        winner = lead ? lead.team : 'DRAW';
-        return this.endMatch(winner, lead ? { n: lead.name, txt: `${lead.name} en ileri silahta (${lead.gg + 1}/${M.ladder.length})` } : null);
+        // the other side level on ladder step AND kills → nobody won
+        const tie = lead && [...this.players.values()].some((q) => (q.team === 'T' || q.team === 'CT') && q.team !== lead.team && q.gg === lead.gg && q.kills === lead.kills);
+        winner = !lead || tie ? 'DRAW' : lead.team;
+        return this.endMatch(winner, lead && !tie ? { n: lead.name, txt: `${lead.name} en ileri silahta (${lead.gg + 1}/${M.ladder.length})` } : null);
       }
       winner = this.score.T > this.score.CT ? 'T' : this.score.CT > this.score.T ? 'CT' : 'DRAW';
       this.endMatch(winner, null);
@@ -1311,7 +1368,8 @@ class Room {
       } else c.planting = 0;
     } else if (b.state === 'dropped') {
       for (const p of this.players.values()) {
-        if (p.alive && p.team === 'T' && Math.hypot(p.x - b.x, p.z - b.z) < BB.PICKUP_RANGE && Math.abs(p.y - b.y) < 2) {
+        if (p.alive && p.team === 'T' && Math.hypot(p.x - b.x, p.z - b.z) < BB.PICKUP_RANGE && Math.abs(p.y - b.y) < 2 &&
+          S.lineClear(this.world, [p.x, p.y + 1.0, p.z], [b.x, b.y + 0.3, b.z])) {
           this.bomb = { state: 'carried', carrier: p.id };
           for (const s2 of this.teamSockets('T')) s2.emit('bomb', { e: 'picked', by: p.name, id: p.id });
           break;
@@ -1325,8 +1383,10 @@ class Room {
       }
       if (this.phase !== 'live') return;
       let def = b.defuser ? this.players.get(b.defuser) : null;
+      // within reach AND able to touch it: not through a wall
       const inRange = (p) => p && p.alive && p.team === 'CT' && p.useHeld && p.onGround &&
-        Math.hypot(p.x - b.x, p.z - b.z) < BB.DEFUSE_RANGE && Math.abs(p.y - b.y) < 2;
+        Math.hypot(p.x - b.x, p.z - b.z) < BB.DEFUSE_RANGE && Math.abs(p.y - b.y) < 2 &&
+        S.lineClear(this.world, [p.x, p.y + 1.0, p.z], [b.x, b.y + 0.3, b.z]);
       if (!inRange(def)) {
         if (def) def.defusing = 0;
         def = null; b.defuser = null;
@@ -1338,7 +1398,7 @@ class Room {
         }
       }
       if (def && now - b.defuseStart >= b.defuseDur) {
-        b.state = 'defused'; b.defusedBy = def.id;
+        b.state = 'defused'; b.defusedBy = def.id; def.objective = true;
         def.defusing = 0;
         def.money = Math.min(E.MAX, def.money + E.DEFUSE_REWARD);
         this.io.to(this.id).emit('bomb', { e: 'defused', by: def.name, x: r2(b.x), y: r2(b.y), z: r2(b.z) });
@@ -1461,7 +1521,9 @@ class Room {
     const b = this.bomb;
     const o = { s: b.state };
     if (b.state === 'carried' && team !== 'CT') o.c = b.carrier;   // who has it is the attackers' secret
-    if (b.state === 'dropped' || b.state === 'planted' || b.state === 'defused' || b.state === 'exploded') { o.x = r2(b.x); o.y = r2(b.y); o.z = r2(b.z); }
+    // a dropped / carried bomb is the attackers' secret too (where it lies, when it is picked up)
+    if (team === 'CT' && (b.state === 'dropped' || b.state === 'carried')) o.s = 'none';
+    else if (b.state === 'dropped' || b.state === 'planted' || b.state === 'defused' || b.state === 'exploded') { o.x = r2(b.x); o.y = r2(b.y); o.z = r2(b.z); }
     if (b.state === 'planted') {
       o.ex = b.explodeAt; o.site = b.site;
       if (b.defuser) o.dp = r3(Math.min(1, (now - b.defuseStart) / b.defuseDur));
@@ -1469,8 +1531,33 @@ class Room {
     return o;
   }
 
+  /** can `team` know about grenade g? its own always; an enemy one once a living teammate is near it or sees it */
+  nadeSeenBy(team, g, now) {
+    if (g.team === team) return true;
+    for (const q of this.players.values()) {
+      if (!q.alive || q.team !== team) continue;
+      const dx = q.x - g.x, dz = q.z - g.z;
+      if (dx * dx + dz * dz < 900) return true;
+      const eye = [q.x, q.y + 1.6, q.z], at = [g.x, g.y, g.z];
+      if (S.lineClear(this.world, eye, at) && !S.smokeBlocks(this.smokes, eye, at, now)) return true;
+    }
+    return false;
+  }
+  /** send to every human socket; spectators get it SPEC_DELAY late during rounds, like their snapshots */
+  emitFiltered(ev, msg, allow) {
+    const late = this.phase === 'live' || this.phase === 'freeze';
+    for (const q of this.players.values()) {
+      if (!q.socket) continue;
+      if (q.team !== 'T' && q.team !== 'CT') {
+        if (!late) q.socket.emit(ev, msg);
+        else { const s2 = q.socket; setTimeout(() => s2.emit(ev, msg), SPEC_DELAY); }
+      } else if (allow(q)) q.socket.emit(ev, msg);
+    }
+  }
+
   roster(viewerTeam) {
-    const open = !viewerTeam || viewerTeam === 'SPEC' || this.phase === 'warmup' || this.phase === 'gameover';
+    // spectators get money / weapons only between rounds (live it would be one side's intel)
+    const open = !viewerTeam || (viewerTeam === 'SPEC' && this.phase !== 'live' && this.phase !== 'freeze') || this.phase === 'warmup' || this.phase === 'gameover';
     return [...this.players.values()].map((p) => {
       const mine = open || p.team === viewerTeam || (p.team !== 'T' && p.team !== 'CT');
       return {
@@ -1559,11 +1646,24 @@ class Room {
       }
       teamRows[team] = out;
     }
+    // grenades in flight: own team's always, enemy ones only once seen (their spawn point is the thrower's eye)
+    const nadesFor = { SPEC: this.nades.map((g) => [g.id, g.type, r2(g.x), r2(g.y), r2(g.z)]) };
+    for (const team of ['T', 'CT']) nadesFor[team] = this.nades.filter((g) => this.nadeSeenBy(team, g, now)).map((g) => [g.id, g.type, r2(g.x), r2(g.y), r2(g.z)]);
+    // spectators see everyone, but 2.5 s late during live rounds: a ghosting spectator on voice
+    // chat must not be a free real-time radar for one side
     const all = [...rows.values()];
+    let specRows = all;
+    if (this.phase === 'live' || this.phase === 'freeze') {
+      this.specBuf = this.specBuf || [];
+      this.specBuf.push({ t: now, rows: all, g: nadesFor.SPEC });
+      while (this.specBuf.length > 1 && now - this.specBuf[1].t >= SPEC_DELAY) this.specBuf.shift();
+      const old = this.specBuf[0];   // ≈ SPEC_DELAY old (the buffer fills during freeze time)
+      specRows = old.rows;
+      nadesFor.SPEC = old.g;
+    } else this.specBuf = null;
     const base = {
       t: now, ph: this.phase, pe: this.phaseEnd, rd: this.round, sc: this.score, be: this.buyEnd
     };
-    if (this.nades.length) base.g = this.nades.map((g) => [g.id, g.type, r2(g.x), r2(g.y), r2(g.z)]);
     if (this.drops.length) base.d = this.drops.map((d) => [d.id, d.wid, r2(d.x), r2(d.y), r2(d.z), r2(d.yaw), d.sk || '']);
     if (this.fires.length) base.f = this.fires.map((f) => [f.id, r2(f.x), f.y, r2(f.z), f.t0]);
     if (this.smokes.length) base.sm = this.smokes.map((s) => [s.id, r2(s.x), r2(s.y), r2(s.z), s.t0]);
@@ -1576,7 +1676,8 @@ class Room {
     for (const p of this.players.values()) {
       if (!p.socket) continue;
       const team = p.team === 'T' || p.team === 'CT' ? p.team : 'SPEC';
-      const msg = Object.assign({}, base, { p: team === 'SPEC' ? all : teamRows[team], b: bombFor[team], y: this.youState(p, now) });
+      const msg = Object.assign({}, base, { p: team === 'SPEC' ? specRows : teamRows[team], b: bombFor[team], y: this.youState(p, now) });
+      if (nadesFor[team].length) msg.g = nadesFor[team];
       if (sendRoster) msg.r = rosterFor[team];
       p.socket.volatile.emit('snap', msg);
     }

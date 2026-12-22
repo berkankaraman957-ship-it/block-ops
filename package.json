@@ -1,6 +1,6 @@
 {
   "name": "block-ops-tactical-drift",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "BLOCK OPS: TACTICAL DRIFT - 5v5 voxel tactical shooter (Node.js + Socket.io + WebGL2)",
   "main": "server/index.js",
   "private": true,
@@ -13,7 +13,7 @@
     "lint": "eslint ."
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
     "socket.io": "^4.8.1"

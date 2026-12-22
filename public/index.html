@@ -36,7 +36,7 @@
       <div class="sp-teams"><span class="t">SALDIRI</span><b>VS</b><span class="ct">SAVUNMA</span></div>
     </div>
     <div class="sp-bottom">
-      <div class="sp-tip" id="spTip">Bombayı kurmak için bölgede E tuşuna basılı tut</div>
+      <div class="sp-tip" id="spTip">Yükleniyor…</div>
       <div class="sp-bar"><i id="spBar"></i></div>
       <div class="sp-status"><span id="spStatus">YÜKLENİYOR</span><span id="spPct">0%</span></div>
     </div>
@@ -108,7 +108,7 @@
           <div class="mycode"><span id="myCode">——</span><button id="btnCopyCode">KOPYALA</button></div>
           <p class="muted">Bu kodu arkadaşına gönder. Seni eklediğinde bildirim alırsın; çevrimiçi olduğunuzu ve hangi maçta olduğunuzu birbirinizde görürsünüz, tek dokunuşla davet edip katılırsınız.</p>
           <h3 class="sec">ARKADAŞ EKLE</h3>
-          <div class="addrow"><input id="inFriend" maxlength="8" placeholder="Arkadaşının kodu (ör. K7QX2MP)" autocomplete="off" spellcheck="false"><button id="btnAddFriend" class="primary">EKLE</button></div>
+          <div class="addrow"><input id="inFriend" aria-label="Arkadaş kodu" maxlength="8" placeholder="Arkadaşının kodu (ör. K7QX2MP)" autocomplete="off" spellcheck="false"><button id="btnAddFriend" class="primary">EKLE</button></div>
           <div id="friendErr" class="err"></div>
           <h3 class="sec">PARTİ</h3>
           <div id="partyBox" class="party-box"><div class="muted">Bir arkadaşını partiye çağır: sen maça girdiğinde parti üyeleri otomatik olarak aynı odaya gelir.</div></div>
@@ -135,7 +135,7 @@
           <p class="muted">Hesabın bu cihazda otomatik oluşturulur — e-posta/şifre gerekmez. Başka cihazda devam etmek için <b>hesap anahtarını</b> kopyalayıp oraya yapıştır. Anahtarı kimseyle paylaşma.</p>
           <div class="addrow"><button id="btnShowKey">HESAP ANAHTARINI GÖSTER</button><button id="btnCopyKey" class="hidden">KOPYALA</button></div>
           <div id="keyBox" class="keybox hidden"></div>
-          <div class="addrow"><input id="inKey" placeholder="Başka cihazdaki hesap anahtarını yapıştır" autocomplete="off" spellcheck="false"><button id="btnUseKey">HESABI YÜKLE</button></div>
+          <div class="addrow"><input id="inKey" aria-label="Hesap anahtarı" placeholder="Başka cihazdaki hesap anahtarını yapıştır" autocomplete="off" spellcheck="false"><button id="btnUseKey">HESABI YÜKLE</button></div>
           <div id="keyErr" class="err"></div>
           <div class="addrow"><button id="btnDeleteAcct" class="danger">HESABIMI SİL</button><a class="muted" href="privacy.html" target="_blank" rel="noopener">Gizlilik Politikası</a></div>
         </div>
@@ -186,7 +186,7 @@
           <label>Harita Ortam Sesi <b id="ambVal"></b><input id="inAmb" type="range" min="0" max="1" step="0.05"></label>
           <h3 class="sec">SESLİ SOHBET</h3>
           <label class="check"><input id="inVoice" type="checkbox"> Takım sesli sohbetini aç</label>
-          <label>Mikrofon<select id="inVoiceMode"><option value="ptt">Bas-konuş (V tuşu / 🎤 butonu)</option><option value="open">Açık mikrofon</option></select></label>
+          <label>Mikrofon<select id="inVoiceMode"><option value="ptt">Bas-konuş (atanan tuş / 🎤 butonu)</option><option value="open">Açık mikrofon</option></select></label>
           <label>Takım arkadaşlarının ses seviyesi <b id="vvolVal"></b><input id="inVVol" type="range" min="0" max="1" step="0.05"></label>
           <h3 class="sec">SUNUCU</h3>
           <label>Sunucu Adresi <small>— boş bırakırsan bu sitenin sunucusu</small><input id="inServer" autocomplete="off" spellcheck="false" placeholder="https://sunucu.ornek.com"></label>
@@ -196,6 +196,9 @@
 
         <!-- CONTROLS -->
         <div class="pane" data-pane="controls">
+          <h3 class="sec touchOnly">MOBİL</h3>
+          <p class="muted">Sol taraf: joystick (az itersen sessiz yürür). Sağ taraf: sürükleyerek bak. 🔥 basılı tutup sürükle: ateş ederken nişan al. 💣 bombalar, ◎ dürbün / yakına atış. Butonların yerini Ayarlar → Butonları Düzenle ile değiştirebilirsin.</p>
+          <div class="kbOnly">
           <h3 class="sec">KLAVYE <small class="muted">— bir tuşu değiştirmek için üstüne tıkla, sonra yeni tuşa bas (Esc: vazgeç)</small></h3>
           <div id="bindList" class="keys binds"></div>
           <div class="addrow"><button id="btnResetBinds" class="mini">VARSAYILAN TUŞLAR</button><span id="bindMsg" class="muted"></span></div>
@@ -204,8 +207,7 @@
             <div><kbd>Sol Tık</kbd>Ateş</div><div><kbd>Sağ Tık</kbd>Dürbün · bombayı yakına at</div>
             <div><kbd>Tekerlek</kbd>Silah değiştir</div><div><kbd>Esc</kbd>Menü (değiştirilemez)</div>
           </div>
-          <h3 class="sec">MOBİL</h3>
-          <p class="muted">Sol taraf: joystick (az itersen sessiz yürür). Sağ taraf: sürükleyerek bak. 🔥 basılı tutup sürükle: ateş ederken nişan al. 💣 bombalar, ◎ dürbün / yakına atış.</p>
+          </div>
         </div>
       </section>
     </div>
@@ -257,7 +259,7 @@
     <div id="voiceBox"></div>
     <div id="buyHint" class="hidden"><kbd>B</kbd> MARKET</div>
     <div id="chatLog"></div>
-    <input id="chatInput" class="hidden" maxlength="120" placeholder="Mesaj yaz, Enter ile gönder">
+    <input id="chatInput" aria-label="Sohbet mesajı" class="hidden" maxlength="120" placeholder="Mesaj yaz, Enter ile gönder">
     <div id="stats" class="hidden"></div>
     <div id="redFlash"></div>
     <div id="flashOverlay"></div>
@@ -289,12 +291,13 @@
     <div class="panel wide end">
       <div id="endTitle"></div>
       <div id="endScore"></div>
-      <table class="sb end-table"><thead><tr><th>OYUNCU</th><th>TAKIM</th><th>L</th><th>A</th><th>Ö</th><th>K/Ö</th><th>HASAR</th><th>KAFA%</th><th>MVP</th></tr></thead><tbody id="endRows"></tbody></table>
+      <table class="sb end-table"><thead><tr><th>OYUNCU</th><th>TAKIM</th><th>L</th><th>A</th><th>Ö</th><th>L/Ö</th><th>HASAR</th><th>KAFA%</th><th>MVP</th></tr></thead><tbody id="endRows"></tbody></table>
       <div id="endHl"></div>
       <div id="endProgress" class="end-progress hidden"></div>
       <div class="vote-h">SONRAKİ HARİTAYI OYLA</div>
       <div id="voteBox" class="vote-box"></div>
       <div id="endNext"></div>
+      <button id="btnEndClose" class="mini">KAPAT (Esc)</button>
     </div>
   </div>
 

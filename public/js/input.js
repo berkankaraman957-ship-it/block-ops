@@ -15,7 +15,8 @@ export const ACTIONS = [
   { id: 'left', label: 'Sola', key: 'KeyA', extra: ['ArrowLeft'], hold: true },
   { id: 'right', label: 'Sağa', key: 'KeyD', extra: ['ArrowRight'], hold: true },
   { id: 'jump', label: 'Zıpla', key: 'Space', hold: true },
-  { id: 'crouch', label: 'Eğil', key: 'ControlLeft', extra: ['KeyC'], hold: true },
+  // C by default: Ctrl+W / Ctrl+T can't be blocked by a page, so crouch-walking with Ctrl closed the tab
+  { id: 'crouch', label: 'Eğil', key: 'KeyC', extra: ['ControlLeft'], hold: true },
   { id: 'walk', label: 'Sessiz yürü', key: 'ShiftLeft', extra: ['ShiftRight'], hold: true },
   { id: 'use', label: 'Bomba kur/çöz · silah al', key: 'KeyE', hold: true },
   { id: 'reload', label: 'Şarjör', key: 'KeyR' },
@@ -37,15 +38,31 @@ export const ACTIONS = [
 ];
 const BINDS_KEY = 'blockops.binds';
 
-/** readable key name: KeyW → W, Digit1 → 1, ControlLeft → Ctrl … */
+// the keyboard's own layout (Chrome): shows Ğ/Ü/Ş on a Turkish Q keyboard instead of [ ] ;
+let layoutMap = null;
+export function loadLayoutMap(done) {
+  try {
+    if (navigator.keyboard && navigator.keyboard.getLayoutMap) navigator.keyboard.getLayoutMap().then((m) => { layoutMap = m; if (done) done(); }).catch(() => {});
+  } catch { /* ignore */ }
+}
+/** the key bound to an action, as saved (usable before an Input exists, e.g. on the splash screen) */
+export function savedKey(id) {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(BINDS_KEY)) || {}; } catch { saved = {}; }
+  const a = ACTIONS.find((x) => x.id === id);
+  return keyLabel(typeof saved[id] === 'string' ? saved[id] : a && a.key);
+}
+/** readable key name: KeyW → W, Digit1 → 1, ControlLeft → Ctrl … (punctuation defaults: Turkish Q) */
 export function keyLabel(code) {
   if (!code) return '—';
+  if ((code.startsWith('Key') || !/^(Digit|Numpad|F\d|Arrow|Shift|Control|Alt|Meta|Space|Tab|Enter)/.test(code)) && layoutMap && layoutMap.get(code)) return layoutMap.get(code).toLocaleUpperCase('tr');   // real keycap letter when the browser tells us
   if (code.startsWith('Key')) return code.slice(3);
   if (code.startsWith('Digit')) return code.slice(5);
   if (code.startsWith('Numpad')) return 'Num ' + code.slice(6);
   const map = { Space: 'Space', ControlLeft: 'Ctrl', ControlRight: 'Sağ Ctrl', ShiftLeft: 'Shift', ShiftRight: 'Sağ Shift', AltLeft: 'Alt',
     AltRight: 'AltGr', Tab: 'Tab', Enter: 'Enter', Backspace: '⌫', CapsLock: 'Caps', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
-    Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Semicolon: ';', Quote: "'", Backslash: '\\', Comma: ',', Period: '.', Slash: '/' };
+    Backquote: '"', Minus: '*', Equal: '-', BracketLeft: 'Ğ', BracketRight: 'Ü', Semicolon: 'Ş', Quote: 'İ', Backslash: ',', Comma: 'Ö', Period: 'Ç', Slash: '.',
+    IntlBackslash: '<', MetaLeft: 'Win', MetaRight: 'Sağ Win', ContextMenu: 'Menü', Delete: 'Del', Insert: 'Ins', Home: 'Home', End: 'End', PageUp: 'PgUp', PageDown: 'PgDn' };
   return map[code] || code;
 }
 
@@ -108,6 +125,13 @@ export class Input {
   }
   resetBinds() { try { localStorage.removeItem(BINDS_KEY); } catch { /* ignore */ } this.loadBinds(); }
   keyOf(id) { return keyLabel(this.binds[id]); }
+  startCapture(cb, onCancel) { this.cancelCapture(); this.capture = cb; this.captureAt = performance.now(); this.onCaptureCancel = onCancel || null; }
+  cancelCapture() {
+    if (!this.capture) return;
+    this.capture = null;
+    const f = this.onCaptureCancel; this.onCaptureCancel = null;
+    if (f) f();
+  }
   held(id) {
     for (const k of this.keys) if (this.codeMap.get(k) === id) return true;
     return false;
@@ -117,7 +141,14 @@ export class Input {
     // pressing a bound key fires these events (the rest are read as "held" every frame)
     const EVENT = { use: 'usePress' };
     window.addEventListener('keydown', (e) => {
-      if (this.capture) { e.preventDefault(); e.stopPropagation(); const cb = this.capture; this.capture = null; cb(e.code); return; }
+      if (this.capture) {
+        // only while the Controls tab is in front, in the menu, and for a few seconds
+        const tab = document.querySelector('.tab.on');
+        if (!this.inGame && tab && tab.dataset.tab === 'controls' && performance.now() - this.captureAt < 8000) {
+          e.preventDefault(); e.stopPropagation(); const cb = this.capture; this.capture = null; cb(e.code); return;
+        }
+        this.cancelCapture();
+      }
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
       // in the menus the keyboard belongs to the page: Tab moves focus, Enter / Space press buttons
       if (!this.inGame) { if (e.code === 'Escape') this.emit('escape'); return; }

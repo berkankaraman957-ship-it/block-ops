@@ -22,7 +22,11 @@ export class Net {
       // the server times this round trip itself (lag compensation + scoreboard ping)
       socket.on('sp', (ack) => { if (typeof ack === 'function') ack(); });
       socket.on('connect', () => { clearTimeout(to); resolve(); });
-      socket.on('connect_error', (e) => { clearTimeout(to); reject(new Error('Sunucuya bağlanılamadı: ' + (e && e.message ? e.message : ''))); });
+      socket.on('connect_error', (e) => {
+        clearTimeout(to);
+        console.warn('[net] connect_error', e && e.message);
+        reject(new Error('Sunucuya bağlanılamadı. Adres yanlış, sunucu kapalı ya da bu sunucu bu siteden bağlantıya izin vermiyor.'));
+      });
     });
   }
 

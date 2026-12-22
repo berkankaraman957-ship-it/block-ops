@@ -15,11 +15,11 @@
   // CONFIG
   // ---------------------------------------------------------------------------
   const CONFIG = {
-    VERSION: '3.3.0',
+    VERSION: '3.4.0',
     TICK_RATE: 30,            // server simulation + snapshot rate (Hz)
     INPUT_RATE: 60,           // client fixed input/physics step (Hz)
     INTERP_DELAY_MS: 100,     // base remote interpolation delay (client adapts to jitter)
-    MAX_REWIND_MS: 400,       // lag compensation cap
+    MAX_REWIND_MS: 250,       // lag compensation cap (CS uses 200)
     MAX_PER_TEAM: 5,
     FRIENDLY_FIRE: false,
     WORLD: { X: 64, Y: 16, Z: 64, CHUNK: 16 },

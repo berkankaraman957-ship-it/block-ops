@@ -1,8 +1,8 @@
 # BLOCK OPS game server — works on Render, Railway, Fly.io, any VPS
 FROM node:20-alpine
 WORKDIR /app
-COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
 COPY shared ./shared
 COPY server ./server
 COPY public ./public

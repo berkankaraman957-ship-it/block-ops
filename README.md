@@ -6,8 +6,20 @@
 ```
 npm install
 npm start              # http://localhost:3000
-npm test               # 46 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, hesaplar, adil oyun, her haritada tam bot maçı)
+npm test               # 55 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, uzatma, hesaplar, adil oyun, güvenlik, her haritada tam bot maçı)
+npm run lint           # ESLint
 ```
+Sunucu Node 20+ ister; mobil derleme (Capacitor 8) için Node 22+ gerekir.
+```
+```
+
+### v3.4.0 — ikinci denetim turu (4 uzman ajan, 35 bulgu, hepsi kapatıldı)
+- **Yeni:** tuş atama (Kontroller sekmesi; çakışan tuşlar yer değiştirir, varsayılana dönülebilir), gerçek **MR3 uzatma** (12-12 → 3+3 raunt, $10.000, ilk 16 kazanır), isim/sohbet küfür filtresi (TR/EN, leet, homoglif, aralıklı harf), maçtan düşen oyuncu 75 sn içinde **aynı maça kaldığı yerden döner**, maç sonu ekranında KAPAT.
+- **Güvenlik:** reddedilen girişin bıraktığı başıboş odalar temizleniyor, `X-Forwarded-For` sahteciliği ile IP limitleri aşılamıyor (`TRUSTED_PROXY_HOPS`), Origin izin listesi (`server/origin.js`), raporlar yeniden bağlanınca sıfırlanmıyor.
+- **Hile:** keskin nişancıda çift atış kapandı, gecikme telafisi en fazla 250 ms ve girdi akışından da ölçülüyor, bomba ve yerdeki C4 düşmana sızmıyor, duvar arkasından imha/alma yok, kurarken/imha ederken ateş yok, izleyici 2,5 sn gecikmeli, molotof hasarı atanın yerini vermiyor, atış sesleri sadece yakına.
+- **Ödüller:** dereceli maçta oyuncu bot ekleyip atamaz (sunucu iki tarafı eşit doldurur), katkısız (AFK) galibiyet berabere sayılır, başlamış dereceli maça kodla girilemez, hiç taraf seçmeyen izleyiciye terk yazılmaz.
+- **Arayüz:** varsayılan eğilme C (Ctrl+W sekmeyi kapatıyordu) ve maç sırasında sayfadan çıkış onayı, tüm tuş ipuçları atanan tuşu gösterir, Türkçe Q tuş adları, harita kartları klavyeyle seçilir, izleme sırası düzgün, telefonda Kontroller sekmesi dokunmatik bilgisiyle açılır, anlaşılır bağlantı hatası.
+- 55 otomatik test, ESLint kuralları, `package-lock.json` ve `npm ci`.
 
 ### v3.3.0 — güvenlik denetimi (11 uzman ajan, 58 bulgu)
 - **Kritik:** mağaza/market "toString/constructor" açığı (bedava kaplama, sınırsız para), URL'deki `%00` ile sunucu çökmesi, dev bakış açısıyla sonsuz döngü, önceden hesaplanabilen mermi sapması, oda seli — hepsi kapatıldı.
@@ -85,7 +97,10 @@ Tarayıcıda aç → **HIZLI OYNA**. "Bot Sayısı = 9" ile tek başına tam 5v5
 shared/shared.js     Sunucu + istemcinin ORTAK deterministik çekirdeği
                      (config, voxel dünya + DDA raycast, oyuncu fiziği, silahlar,
                       sekme desenleri, saçılma, hitbox'lar, harita üreteci, bot rota grafı)
-server/index.js      HTTP statik sunucu, Socket.io, lobi/oda yönetimi, rate-limit
+server/index.js      HTTP statik sunucu, Socket.io, lobi/oda yönetimi, rate-limit, arkadaş/parti/ses sinyali
+server/origin.js     Hangi sitelerin oyuna bağlanabileceği (Origin izin listesi)
+server/profanity.js  İsim/sohbet küfür filtresi
+server/store.js      Hesaplar (Supabase veya yerel dosya), coin, XP, rütbe, kaplamalar
 server/Room.js       Otoriter oyun durumu: tick, input işleme, lag-compensation,
                      hasar/zırh, ekonomi, raunt döngüsü, bomba, devre arası
 server/Bot.js        Sunucu tarafı yapay zekâ (insanla aynı input akışını üretir)
@@ -95,7 +110,8 @@ public/js/models.js  Kodla üretilen silah/karakter/bomba modelleri + karakter a
 public/js/viewmodel.js  Birinci şahıs silah + kollar ve tüm animasyon katmanları
 public/js/effects.js Mermi izi, parçacık, kovan, kurşun deliği, ışık patlaması, sarsıntı
 public/js/audio.js   Tamamen sentezlenmiş 3D ses (dosya yok)
-public/js/input.js   Klavye/fare (pointer lock) + çoklu dokunmatik joystick/butonlar
+public/js/input.js   Klavye/fare (pointer lock, tuş atama) + çoklu dokunmatik joystick/butonlar
+public/js/account.js, friends.js, layout.js, voice.js  Hesap kartı, arkadaşlar/parti, dokunmatik düzen editörü, sesli sohbet
 public/js/hud.js     Can/zırh/para/mermi, skor, killfeed, market, skor tablosu
 public/js/net.js     Socket.io bağlantısı + saat senkronu
 public/js/main.js    Tahmin/uzlaştırma, interpolasyon, ateş, izleyici, render döngüsü
@@ -132,7 +148,7 @@ Snapshot'lar `volatile` gönderilir (geç kalan paket bekletilmez — UDP benzer
 
 ## 3. CS Tarzı Rekabetçi Döngü
 
-- **Fazlar:** Isınma (16.000$, sınırsız yeniden doğma) → Hazırlık/Market (12 sn, hareket kilitli) → Raunt (1:55) → Raunt sonu (6 sn). **MR12**: 13 raunt alan kazanır, 12. raunttan sonra **devre arası** (taraf değişimi + ekonomi sıfırlanır), 12-12 berabere.
+- **Fazlar:** Isınma (16.000$, sınırsız yeniden doğma) → Hazırlık/Market (12 sn, hareket kilitli) → Raunt (1:55) → Raunt sonu (6 sn). **MR12**: 13 raunt alan kazanır, 12. raunttan sonra **devre arası** (taraf değişimi + ekonomi sıfırlanır). 12-12'de **MR3 uzatma**: 6 rauntluk bloklar, herkese $10.000, 3 rauntta taraf değişir, 16 (sonra 19, 22…) alan kazanır; 5 uzatma da berabere biterse maç berabere.
 - **Ekonomi:** Başlangıç 800$, tavan 16.000$; kazanma 3250/3500$, art arda kaybetme bonusu 1400→3400$, bomba kurulduysa T'lere +800$, kurma/imha +300$, silaha göre öldürme ödülü (bıçak 1500$, SMG 600$, AWP benzeri 100$). Süre bittiğinde hayatta kalan T'ler kayıp bonusu alamaz.
 - **Silahlar:** P-9 / P-12 (başlangıç tabancaları), HC-50, Viper SMG, Krait AR-7 (T), Sentinel M4 (CT), Longshot .338 (2 kademe dürbün), bıçak. Her birinin sabit **sekme deseni**, hareket/zıplama/eğilme saçılması, menzil düşüşü, zırh delme oranı vardır (Krait kasklıya tek kafa atar, Sentinel atmaz).
 - **Ekipman:** Kevlar (650$), Kevlar+Kask (1000$ / zırh varsa 350$), İmha kiti (CT, süreyi 10→5 sn).
@@ -223,7 +239,7 @@ Mağazaya çıkarmaya karar verirsen yukarıdaki **4. bölüm**deki imzalı `.aa
 ---
 
 ## Kontroller
-**PC:** WASD · Fare nişan/ateş · Sağ tık dürbün · Space zıpla · C/Ctrl eğil · Shift sessiz yürü · R şarjör · 1-3 / Q / tekerlek silah · E kur/çöz · B market · Tab skor · M menü · Y sohbet · F3 performans.
+**PC (varsayılan — hepsi Kontroller sekmesinden değiştirilebilir):** WASD · Fare nişan/ateş · Sağ tık dürbün · Space zıpla · C/Ctrl eğil · Shift sessiz yürü · R şarjör · 1-3 silahlar · 4 bombalar · Q son silah · tekerlek silah değiştir · E kur/çöz/silah al · G silahı at · F incele · B market · Tab skor · M/Esc menü · Y/Enter sohbet · U takım sohbeti · V bas-konuş · N sonraki oyuncuyu izle · F3 performans.
 **Mobil:** Sol yarı dinamik joystick (az itince sessiz yürür) · sağ yarı sürükle = bak · 🔥 basılı tutup sürükle = ateş ederken nişan al · ⤒ zıpla · ⤓ eğil (aç/kapa) · R · E (basılı tut) · ◎ dürbün · ⇄ silah · $ market · ☰ skor · ⏸ menü.
 
 ## Notlar

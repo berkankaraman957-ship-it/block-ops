@@ -55,6 +55,7 @@ export class Account {
           return;
         }
         this.err = res && res.err === 'auth' ? 'Bu cihazdaki hesap anahtarı sunucudakiyle eşleşmiyor. Doğru hesap anahtarını aşağıdan yükle.'
+          : res && res.err === 'limit' ? 'Bu ağdan kısa sürede çok fazla yeni hesap açıldı. Birkaç dakika sonra sayfayı yenile — o zamana kadar misafir olarak oynayabilirsin.'
           : 'Hesap sunucusuna şu an ulaşılamıyor — maçlar yine oynanır, ilerleme bağlantı gelince kaydedilir.';
         this.render();
       }
@@ -192,7 +193,7 @@ export class Account {
     const kd = (st.kills / Math.max(1, st.deaths)).toFixed(2);
     const wr = st.matches ? Math.round(100 * st.wins / st.matches) : 0;
     const hs = st.kills ? Math.round(100 * st.hs / st.kills) : 0;
-    const cells = [['MAÇ', st.matches], ['GALİBİYET', `${st.wins} · %${wr}`], ['LEŞ', st.kills], ['K/Ö', kd], ['KAFADAN', `%${hs}`], ['ASİST', st.assists],
+    const cells = [['MAÇ', st.matches], ['GALİBİYET', `${st.wins} · %${wr}`], ['LEŞ', st.kills], ['L/Ö', kd], ['KAFADAN', `%${hs}`], ['ASİST', st.assists],
       ['MVP', st.mvps], ['HASAR', st.dmg.toLocaleString('tr-TR')], ['EN İYİ MAÇ', `${st.bestKills} leş`], ['DERECELİ', st.ranked]];
     $('profStats').innerHTML = cells.map(([l, v]) => `<div><small>${l}</small><b>${v}</b></div>`).join('');
   }
@@ -209,7 +210,7 @@ export class Account {
       const map = S.MAPS[m.map] ? S.MAPS[m.map].name : (m.map || '');
       const sc = Array.isArray(m.sc) ? `${m.sc[0]}–${m.sc[1]}` : '';
       return `<div class="hrow ${r[1]}"><span class="res" title="${r[2]}">${r[0]}</span><span class="hm">${esc(ML[m.mode] || m.mode || '')}<small>${esc(map)} · ${when}</small></span>` +
-        `<span class="hs">${sc}</span><span class="hk">${m.k}/${m.d}/${m.a || 0}<small>L/Ö/A</small></span><span class="hx">+${m.xp} XP${m.rk ? ` · ${m.rk > 0 ? '+' : ''}${m.rk} RP` : ''}</span></div>`;
+        `<span class="hs">${sc}</span><span class="hk">${m.k}/${m.a || 0}/${m.d}<small>L/A/Ö</small></span><span class="hx">+${m.xp} XP${m.rk ? ` · ${m.rk > 0 ? '+' : ''}${m.rk} RP` : ''}</span></div>`;
     }).join('');
   }
 

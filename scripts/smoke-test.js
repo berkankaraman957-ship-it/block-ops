@@ -459,6 +459,7 @@ test('map vote: most-voted map is loaded next; rewards recorded once per match',
     r.assignTeam(a, 'T'); r.assignTeam(b, 'CT');
     a.acct = 'VOTE123';
     r.startMatch();
+    a.damageDealt = 120;   // took part (an AFK "win" is recorded as a draw)
     r.endMatch('T', null);
     assert.strictEqual(r.voteOpts.length, 3);
     const pick = r.voteOpts[2];
@@ -545,15 +546,18 @@ test('anti-cheat: lag compensation window comes from the server-measured ping', 
     a.alive = v.alive = true; a.hp = v.hp = 100; a.protectUntil = v.protectUntil = 0; a.srvRtt = rtt; a.srvJit = 0;
     a.x = 32.5; a.y = 1; a.z = 20; a.vx = a.vz = 0; a.onGround = true; a.crouch = false;
     a.weapons[1] = { id: 'longshot', ammo: 5, reserve: 10 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0; a.lastShot = -1e9; a.nextShot = 0; a.scoped = 1;
-    v.history = [{ t: now - 450, x: 32.5, y: 1, z: 30, crouch: false }, { t: now - 380, x: 32.5, y: 1, z: 30, crouch: false }, { t: now, x: 35, y: 1, z: 30, crouch: false }];
+    v.history = [{ t: now - 300, x: 32.5, y: 1, z: 30, crouch: false }, { t: now - 235, x: 32.5, y: 1, z: 30, crouch: false }, { t: now, x: 35, y: 1, z: 30, crouch: false }];
     v.x = 35; v.y = 1; v.z = 30;
     const eye = [a.x, a.y + S.eyeHeight(a), a.z];
     const ang = aim(eye, [32.5, 2, 30]);
-    r.onShoot(a, { seq: ++a.lastShotSeq + 1, yaw: ang.yaw, pitch: ang.pitch, t: now - 400 });
+    r.onShoot(a, { seq: ++a.lastShotSeq + 1, yaw: ang.yaw, pitch: ang.pitch, t: now - 240 });
     return v.hp;
   };
-  assert.strictEqual(shoot(2), 100, 'a 2 ms player cannot shoot where the enemy was 400 ms ago');
+  assert.strictEqual(shoot(2), 100, 'a 2 ms player cannot shoot where the enemy was 240 ms ago');
   assert.ok(shoot(700) < 100, 'a genuinely laggy player still gets full compensation');
+  // claiming a huge ping no longer buys more than the 250 ms cap
+  a.inLagCur = a.inLagPrev = null;
+  assert.strictEqual(S.CONFIG.MAX_REWIND_MS, 250);
 });
 
 test('anti-cheat: spread is not predictable from data the client knows', () => {
@@ -609,7 +613,10 @@ test('chat / names: profanity is masked, innocent words are untouched', () => {
   const { filter } = require('../server/profanity.js');
   for (const w of ['amk', 'siktir git', 'orospu', 'OROSPU çocuğu', 'f u c k', 'fuuuck you', 'piç', 's1kt1r', 'nigger', 'yarrak'])
     assert.ok(filter(w).flagged, 'flagged: ' + w);
-  for (const w of ['götürmek lazım', 'sikke topladım', 'amca geldi', 'shiitake', 'Scunthorpe', 'class', 'assume', 'iyi oyundu', 'A noktası'])
+  for (const w of ['оrospu', 'f\u0301uck', 's/i/k/t/i/r', 'orrospu', 'fuuck', 'piiç', 'amkk', 'ibné', '\uff46\uff55\uff43\uff4b'])
+    assert.ok(filter(w).flagged, 'flagged (evasion): ' + w);
+  for (const w of ['götürmek lazım', 'sikke topladım', 'amca geldi', 'shiitake', 'Scunthorpe', 'class', 'assume', 'iyi oyundu', 'A noktası',
+    'I got it', 'sıkı dur', 'sıkıştım', 'nice pic'])
     assert.ok(!filter(w).flagged, 'clean: ' + w);
   const m = filter('siktir git noob').clean;
   assert.ok(!/siktir/i.test(m) && /\*/.test(m) && /noob/.test(m), 'only the bad word is masked: ' + m);
@@ -656,6 +663,104 @@ test('competitive: 12-12 goes to MR3 overtime (16 wins, side swap after 3, $1000
   r.endMatch = endMatch;
   const k = makeRoom({ mode: 'knife' }); let kw = null; k.endMatch = (w) => { kw = w; }; k.startRound = () => {};
   k.score = { T: 7, CT: 8 }; k.afterPost(); assert.strictEqual(kw, 'CT', 'modes without overtime are unchanged');
+});
+
+test('anti-cheat: idle time banks no extra shot (no sniper double-tap), switching guns resets nothing', () => {
+  const r = makeRoom({ mode: 'dm' });
+  const a = r.addHuman(fakeSocket('ft'), 'FT'); r.assignTeam(a, 'T'); r.phase = 'live';
+  a.alive = true; a.x = 32.5; a.y = 1; a.z = 20; a.onGround = true;
+  a.weapons[1] = { id: 'longshot', ammo: 5, reserve: 10 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0; a.scoped = 0; a.lastShotSeq = 0;
+  const interval = 60000 / S.WEAPONS.longshot.rpm;
+  let t = 100000; r.now = () => t;
+  const fire = () => { const before = a.weapons[1].ammo; r.onShoot(a, { seq: a.lastShotSeq + 1, yaw: 0, pitch: 0, t }); return a.weapons[1].ammo < before; };
+  assert.ok(fire(), 'first shot');
+  t += interval * 0.4; assert.ok(!fire(), 'second shot at 0.4 interval is refused');
+  t += interval * 0.5; assert.ok(fire(), 'at 0.9 interval (jitter allowance) it is fine');
+  a.slot = 2; a.slot = 1;
+  t += interval * 0.3; assert.ok(!fire(), 'switching away and back does not reset the timer');
+});
+
+test('bomb: no shooting while planting / defusing; CT never sees a dropped bomb', () => {
+  const r = makeRoom({ mode: 'comp' });
+  const a = r.addHuman(fakeSocket('pl'), 'PL'); r.assignTeam(a, 'T'); r.phase = 'live';
+  a.alive = true; a.x = 32.5; a.y = 1; a.z = 20; a.onGround = true;
+  a.weapons[1] = { id: 'ranger', ammo: 5, reserve: 10 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0; a.scoped = 0; a.lastShotSeq = 0;
+  a.planting = r.now() + 1;
+  r.onShoot(a, { seq: 1, yaw: 0, pitch: 0, t: r.now() });
+  assert.strictEqual(a.weapons[1].ammo, 5, 'no shot while planting');
+  a.planting = 0;
+  r.bomb = { state: 'dropped', x: 10, y: 1, z: 10 };
+  assert.strictEqual(r.bombPublic(r.now(), 'CT').s, 'none');
+  assert.strictEqual(r.bombPublic(r.now(), 'CT').x, undefined);
+  assert.strictEqual(r.bombPublic(r.now(), 'T').s, 'dropped');
+  r.bomb = { state: 'carried', carrier: a.id };
+  assert.strictEqual(r.bombPublic(r.now(), 'CT').s, 'none', 'nor when it is picked up again');
+});
+
+test('info: enemy grenades only once seen; spectators lag 2.5 s; molotov damage points at the fire', () => {
+  const r = makeRoom({ mode: 'comp' });
+  const t1 = r.addHuman(fakeSocket('g1'), 'G1'); r.assignTeam(t1, 'T');
+  const c1 = r.addHuman(fakeSocket('g2'), 'G2'); r.assignTeam(c1, 'CT');
+  r.phase = 'live';
+  t1.alive = c1.alive = true; t1.y = c1.y = 1;
+  t1.x = 10; t1.z = 10; c1.x = 10 + 150; c1.z = 10 + 150;
+  const g = { id: 1, type: 'he', team: 'T', x: 10, y: 2, z: 10.4 };
+  assert.ok(r.nadeSeenBy('T', g, r.now()));
+  assert.ok(!r.nadeSeenBy('CT', g, r.now()) || S.lineClear(r.world, [c1.x, 2.6, c1.z], [g.x, g.y, g.z]), 'far away and out of sight: unknown');
+  c1.x = 12; c1.z = 12;
+  assert.ok(r.nadeSeenBy('CT', g, r.now()), 'within 30 m: heard');
+  const v = r.addHuman(fakeSocket('mv'), 'MV'); r.assignTeam(v, 'CT'); v.alive = true; v.hp = 100; v.x = 50; v.z = 50; v.y = 1;
+  r.dealDamage(v, t1, 5, 'legs', 'molotov', [48, 1, 49]);
+  const d = v.socket.events.find((e) => e[0] === 'dmg');
+  assert.deepStrictEqual(d[1].f, [48, 49], 'direction of the fire, not of the thrower');
+});
+
+test('matches: AFK wins are draws, ranked fills both sides, spectators never abandon, a dropped player can come back', () => {
+  const st = tmpStore();
+  return Promise.all([st.auth('AFKWIN1', TOKEN, 'A'), st.auth('SPECAB1', TOKEN, 'S'), st.auth('BACKAG1', TOKEN, 'B')]).then(() => {
+    const r = makeRoom({ store: st });
+    const a = r.addHuman(fakeSocket('afk'), 'AFK'); r.assignTeam(a, 'T'); a.acct = 'AFKWIN1';
+    r.startMatch(); r.endMatch('T', null);
+    assert.strictEqual(st.cached('AFKWIN1').stats.wins, 0, 'no damage, kill or bomb work → not a win');
+
+    const rk = makeRoom({ store: st, mode: 'ranked' });
+    const h = rk.addHuman(fakeSocket('rk'), 'RK'); rk.assignTeam(h, 'T');
+    rk.startMatch();
+    assert.strictEqual(rk.teamCount('T'), 5); assert.strictEqual(rk.teamCount('CT'), 5);
+
+    const r2 = makeRoom({ store: st });
+    r2.addHuman(fakeSocket('x'), 'X');
+    const sp = r2.addHuman(fakeSocket('sp'), 'SP'); r2.assignTeam(sp, 'SPEC'); sp.acct = 'SPECAB1';
+    r2.startMatch();
+    r2.removePlayer(sp.id); r2.flushLeavers();
+    assert.strictEqual(st.cached('SPECAB1').stats.matches, 0, 'a spectator who leaves is not an abandon');
+
+    const r3 = makeRoom({ store: st });
+    r3.addHuman(fakeSocket('y'), 'Y');
+    const b = r3.addHuman(fakeSocket('b1'), 'B'); r3.assignTeam(b, 'CT'); b.acct = 'BACKAG1';
+    r3.startMatch(); b.kills = 4;
+    r3.removePlayer(b.id);
+    assert.ok(r3.hasLeaver('BACKAG1'));
+    assert.strictEqual(st.cached('BACKAG1').stats.matches, 0, 'no abandon during the grace period');
+    const b2 = r3.addHuman(fakeSocket('b2'), 'B'); b2.acct = 'BACKAG1';
+    assert.ok(r3.restoreLeaver(b2, 'BACKAG1'));
+    assert.strictEqual(b2.team, 'CT'); assert.strictEqual(b2.kills, 4);
+    r3.endMatch('CT', null);
+    assert.strictEqual(st.cached('BACKAG1').stats.wins, 1, 'came back and won');
+    assert.strictEqual(st.cached('BACKAG1').stats.abandons || 0, 0);
+    return st.close();
+  });
+});
+
+test('gun game: a tie on time is a draw', () => {
+  const r = makeRoom({ mode: 'gungame' });
+  const a = r.addHuman(fakeSocket('gt'), 'GA'); r.assignTeam(a, 'T');
+  const b = r.addHuman(fakeSocket('gu'), 'GB'); r.assignTeam(b, 'CT');
+  r.startMatch(); r.phase = 'live';
+  a.gg = b.gg = 3; a.kills = b.kills = 5;
+  let w = null; r.endMatch = (x) => { w = x; };
+  r.phaseEnd = r.now() - 1; r.tick();
+  assert.strictEqual(w, 'DRAW');
 });
 
 for (const mapId of S.MAP_ORDER) {

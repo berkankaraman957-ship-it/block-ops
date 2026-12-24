@@ -332,18 +332,23 @@ class Store {
     let xp = X.PLAYED + m.kills * X.KILL + m.hs * X.HEADSHOT + m.assists * X.ASSIST + m.mvps * X.MVP + (m.roundsWon || 0) * X.ROUND_WIN;
     if (m.result === 'win') xp += X.MATCH_WIN;
     if (m.result === 'abandon') xp = Math.round(xp * X.ABANDON_MUL);
+    // no human on the other side (bots only): a quarter, and no win bonus — a script with an aimbot
+    // against one easy bot was the fastest way to farm
+    if (m.vsBots) xp = (xp - (m.result === 'win' ? X.MATCH_WIN : 0)) * 0.25;
     xp = Math.max(0, Math.round(xp));
-    let coins = m.result === 'abandon' ? 0 : Math.min(K.MAX_PER_MATCH, K.BASE + m.kills * K.PER_KILL + (m.result === 'win' ? K.WIN : 0));
+    let coins = m.result === 'abandon' ? 0 : Math.min(K.MAX_PER_MATCH, K.BASE + m.kills * K.PER_KILL + (m.result === 'win' && !m.vsBots ? K.WIN : 0));
+    if (m.vsBots) coins = Math.round(coins * 0.25);
     const before = C.levelFromXp(p.xp).level;
     p.xp += xp;
     const after = C.levelFromXp(p.xp).level;
     const levelUps = Math.max(0, after - before);
-    coins += levelUps * K.LEVEL_UP;
+    coins = Math.min(K.MAX_PER_MATCH, coins + levelUps * K.LEVEL_UP);   // the level-up bonus counts in the cap
     p.coins += coins;
     let rankDelta = 0;
     const rankBefore = C.rankOf(p.rank_points).id;
     if (m.ranked) {
       rankDelta = C.rankDelta(m.result, m.kills, m.deaths, m.mvps);
+      if (m.vsBots && rankDelta > 0) rankDelta = Math.round(rankDelta * 0.25);
       p.rank_points = Math.max(0, p.rank_points + rankDelta);
       p.stats.ranked++;
     }

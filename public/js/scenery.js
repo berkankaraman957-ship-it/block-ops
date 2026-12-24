@@ -56,7 +56,7 @@ export function buildScenery(batch, mapId, lite) {
       const c = [0.86, 0.72, 0.52];
       box(x, 0, z, w, h, d, c);
       box(x, h, z, w + 0.4, 0.4, d + 0.4, tint(c, 0.82));
-      box(x - w / 2 - 0.01, h * 0.25, z, 0.1, h * 0.45, 1.2, [0.25, 0.18, 0.12]);
+      box(x - w / 2 - 0.15, h * 0.25, z, 0.3, h * 0.45, 1.2, [0.25, 0.18, 0.12]);
     }
     for (let i = 0; i < n(30); i++) {   // cacti
       const [x, z] = spot(70, 110), h = R(2, 3.8), g = [0.32, 0.5, 0.28];
@@ -156,8 +156,8 @@ export function buildScenery(batch, mapId, lite) {
       const bands = Math.min(6, Math.floor(h / 10));
       for (let k = 1; k <= bands; k++) {   // lit window bands on two faces
         const y = k * (h / (bands + 1));
-        box(x, y, z, w + 0.06, 0.5, d * 0.7, [0.95, 0.82, 0.5], 0.9);
-        if (rng() < 0.35) box(x, y + 1.2, z, w * 0.7, 0.35, d + 0.06, nc, 1);
+        box(x, y, z, w + 0.5, 0.5, d * 0.7, [0.95, 0.82, 0.5], 0.9);
+        if (rng() < 0.35) box(x, y + 1.2, z, w * 0.7, 0.35, d + 0.5, nc, 1);
       }
       if (rng() < 0.4) box(x, h, z, 0.3, R(3, 8), 0.3, [0.9, 0.2, 0.2], 1);   // antenna light
     }

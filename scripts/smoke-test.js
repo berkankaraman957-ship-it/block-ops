@@ -153,10 +153,16 @@ test('lag compensation: shot hits where victim WAS at client render time', () =>
   v.history = [{ t: now - 200, x: 32.5, y: 1, z: 25, crouch: false }, { t: now - 50, x: 34.5, y: 1, z: 25, crouch: false }, { t: now, x: 35.5, y: 1, z: 25, crouch: false }];
   v.x = 35.5;
   a.weapons[1] = { id: 'krait', ammo: 30, reserve: 90 }; a.slot = 1; a.drawEnd = 0;
+  a.srvRtt = 80; a.inLagCur = 80;   // an ordinary client: ping 80 ms, echoes the snapshots it saw
   const eye = [a.x, a.y + 1.62, a.z];
   const ang = aim(eye, [32.5, 2.1, 25]);
   r.onShoot(a, { seq: 1, yaw: ang.yaw, pitch: ang.pitch, ri: 0, t: now - 200 });
   assert.ok(v.hp < 100, 'rewound hit registered');
+  // a client that leaves the echo out gets no extra rewind (it can't fake a bigger ping that way)
+  a.inLagCur = null; a.srvRtt = 400; a.nextShotBy = null;
+  v.hp = 100; v.alive = true;
+  r.onShoot(a, { seq: 2, yaw: ang.yaw, pitch: ang.pitch, ri: 0, t: now - 200 });
+  assert.strictEqual(v.hp, 100, 'no echo: no 200 ms rewind');
 });
 test('fire-rate limit rejects too-fast shots', () => {
   const { r, a, v } = duel('krait', 0, false, 'chest');
@@ -844,6 +850,114 @@ test('match flow: a living bot keeps its seat until the round ends; joining may 
   r.startRound();
   assert.ok(!r.players.has(leaving[0].id), 'gone at the next round');
   assert.strictEqual(r.teamCount('T'), 5);
+});
+
+test('round 4: leaving after the deciding round is no abandon; mid-air bomb lands; dc kill pays the gun; gun game one step per kill', () => {
+  const st = tmpStore();
+  return st.auth('LASTPST1', TOKEN, 'L').then(() => {
+    const r = makeRoom({ store: st, mode: 'comp' });
+    const a = r.addHuman(fakeSocket('lp'), 'LP'); r.assignTeam(a, 'T'); a.acct = 'LASTPST1';
+    const b = r.addHuman(fakeSocket('lq'), 'LQ'); r.assignTeam(b, 'CT');
+    r.startMatch(); a.kills = 20; a.damageDealt = 2000;
+    r.score = { T: 13, CT: 3 }; r.phase = 'post';
+    r.removePlayer(a.id);
+    assert.strictEqual(st.cached('LASTPST1').stats.wins, 1, 'recorded as the win it was');
+    assert.ok(!r.hasLeaver('LASTPST1'));
+    // bomb dropped by a carrier shot mid-air lands on the ground
+    r.phase = 'live'; b.alive = true; b.team = 'T'; r.bomb = { state: 'carried', carrier: b.id };
+    b.x = 32.5; b.z = 32.5; b.y = 1; while (r.world.isSolid(32, Math.floor(b.y), 32)) b.y++;
+    const ground = b.y; b.y = ground + 2.4;
+    r.dropBombIfCarrier(b);
+    assert.ok(r.bomb.y <= ground + 0.01, 'bomb on the ground, not at ' + r.bomb.y);
+    // disconnect kill: rifle money, not the knife bonus
+    const c = makeRoom({ mode: 'comp' });
+    const k = c.addHuman(fakeSocket('k1'), 'K'); c.assignTeam(k, 'T');
+    const v = c.addHuman(fakeSocket('v1'), 'V'); c.assignTeam(v, 'CT');
+    c.startMatch(); c.phase = 'live'; k.alive = v.alive = true;
+    k.weapons[1] = { id: 'krait', ammo: 30, reserve: 90 }; k.slot = 1;
+    v.lastAttacker = k.id; v.lastAttackTime = c.now();
+    const m0 = k.money; c.removePlayer(v.id);
+    assert.strictEqual(k.money - m0, S.WEAPONS.krait.killReward);
+    // gun game: a second kill with the old gun does not jump a step
+    const g = makeRoom({ mode: 'gungame' });
+    const ga = g.addHuman(fakeSocket('ga'), 'GA'); g.assignTeam(ga, 'T');
+    const gv = g.addHuman(fakeSocket('gv'), 'GV'); g.assignTeam(gv, 'CT');
+    ga.gg = 3; const L = g.mode.ladder;
+    g.gunGameAdvance(ga, gv, L[3]); g.gunGameAdvance(ga, gv, L[3]);
+    assert.strictEqual(ga.gg, 4);
+    return st.close();
+  });
+});
+
+test('round 4: returning in freeze goes straight to the own side; absent players earn round money; old drops cleared', () => {
+  const r = makeRoom({ mode: 'comp' });
+  const a = r.addHuman(fakeSocket('rf'), 'RF'); r.assignTeam(a, 'T'); a.acct = 'RFACC01';
+  for (let i = 0; i < 4; i++) r.addBot('T');
+  for (let i = 0; i < 4; i++) r.addBot('CT');
+  r.startMatch(); r.phase = 'freeze';
+  const d0 = a.deaths, m0 = a.money;
+  r.removePlayer(a.id);
+  r.phase = 'live'; r.endRound('T', 'elim');
+  const a2 = r.addHuman(fakeSocket('rf2'), 'RF', 'SPEC'); a2.acct = 'RFACC01';
+  const kills = []; r.io = { to: () => ({ emit: (e, d) => { if (e === 'kill') kills.push(d); } }) };
+  r.phase = 'freeze';
+  assert.ok(r.restoreLeaver(a2, 'RFACC01'));
+  assert.strictEqual(a2.team, 'T'); assert.strictEqual(a2.deaths, d0, 'no extra death');
+  assert.strictEqual(kills.length, 0, 'no "suicide" in the feed');
+  assert.ok(a2.money > m0, 'got the round win money while away');
+  r.drops.push({ id: 99, wid: 'krait', x: 5, y: 1, z: 5 });
+  r.phase = 'gameover'; r.phaseEnd = r.now() - 1; r.tick();
+  assert.strictEqual(r.drops.length, 0);
+});
+
+test('round 4 anti-cheat: wall jiggle sees nothing; post phase filtered; fire stops at walls; silent aim refused', () => {
+  const r = makeRoom({ mode: 'comp' });
+  const a = r.addHuman(fakeSocket('jg'), 'JG'); r.assignTeam(a, 'T');
+  const e = r.addHuman(fakeSocket('je'), 'JE'); r.assignTeam(e, 'CT');
+  r.startMatch(); r.phase = 'live';
+  // open floor, one wall x=40 from z 20..40, full height
+  for (let x = 30; x < 52; x++) for (let z = 18; z < 44; z++) for (let y = 1; y < 8; y++) r.world.set(x, y, z, 0);
+  for (let z = 18; z < 44; z++) for (let y = 1; y < 8; y++) r.world.set(40, y, z, S.BLOCK.STONE || 1);
+  for (const p of [a, e]) { p.alive = true; p.hp = 100; p.y = 1; p.onGround = true; }
+  a.x = 39.6; a.z = 30.5; a.vx = 7.4; a.vz = 0;   // running into the wall
+  e.x = 44.5; e.z = 30.5; e.vx = e.vz = 0;
+  r.visMemo = null; r.visCache = null;
+  assert.ok(!r.visibleEnemiesNow('T', r.now()).has(e.id), 'running into a wall does not see through it');
+  r.phase = 'post'; r.visCache = null;
+  const v = r.visibleEnemies('T', r.now());
+  assert.ok(v && !v.has(e.id), 'results pause: still filtered');
+  // molotov on this side of the wall does not burn the other side
+  r.phase = 'live';
+  r.fires = [{ id: 1, x: 39.2, y: 1, z: 30.5, t0: r.now(), lastDmg: 0, owner: a.id, team: 'T' }];
+  e.x = 40.9; e.z = 30.5;
+  r.updateFires(r.now() + 1000);
+  assert.strictEqual(e.hp, 100, 'no fire damage through the wall');
+  // silent aim: shot direction far from the view in the last input
+  a.lastRecvYaw = 0; a.lastRecvPitch = 0; a.x = 35.5; a.vx = 0;
+  a.weapons[1] = { id: 'krait', ammo: 30, reserve: 90 }; a.slot = 1; a.drawEnd = 0; a.reloadEnd = 0;
+  r.onShoot(a, { seq: 9, yaw: Math.PI, pitch: 0, t: r.now() });
+  assert.strictEqual(a.weapons[1].ammo, 30, 'a shot behind the back is refused');
+  r.onShoot(a, { seq: 10, yaw: 0.3, pitch: 0.1, t: r.now() });
+  assert.strictEqual(a.weapons[1].ammo, 29, 'a quick flick still fires');
+});
+
+test('round 4 rewards: matches against bots only pay a quarter, no win bonus', () => {
+  const st = tmpStore();
+  return Promise.all([st.auth('BOTFARM1', TOKEN, 'B'), st.auth('HUMWIN01', TOKEN, 'H')]).then(() => {
+    const r = makeRoom({ store: st, mode: 'duel' });
+    const a = r.addHuman(fakeSocket('bf'), 'BF'); r.assignTeam(a, 'T'); a.acct = 'BOTFARM1';
+    r.addBot('CT');
+    r.startMatch(); a.kills = 8; a.damageDealt = 900; a.roundsWon = 8; a.mvps = 5;
+    r.endMatch('T', null);
+    const botXp = st.cached('BOTFARM1').xp;
+    const r2 = makeRoom({ store: st, mode: 'duel' });
+    const h = r2.addHuman(fakeSocket('hw'), 'HW'); r2.assignTeam(h, 'T'); h.acct = 'HUMWIN01';
+    const o = r2.addHuman(fakeSocket('ho'), 'HO'); r2.assignTeam(o, 'CT');
+    r2.startMatch(); h.kills = 8; h.damageDealt = 900; h.roundsWon = 8; h.mvps = 5;
+    r2.endMatch('T', null);
+    assert.ok(botXp * 3 < st.cached('HUMWIN01').xp, `bots ${botXp} vs humans ${st.cached('HUMWIN01').xp}`);
+    return st.close();
+  });
 });
 
 for (const mapId of S.MAP_ORDER) {

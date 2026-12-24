@@ -6,12 +6,19 @@
 ```
 npm install
 npm start              # http://localhost:3000
-npm test               # 61 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, uzatma, hesaplar, adil oyun, güvenlik, her haritada tam bot maçı)
+npm test               # 65 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, uzatma, hesaplar, adil oyun, güvenlik, her haritada tam bot maçı)
 npm run lint           # ESLint
 ```
 Sunucu Node 20+ ister; mobil derleme (Capacitor 8) için Node 22+ gerekir.
 ```
 ```
+
+### v3.4.2 — 4. denetim turu (4 ajan, 25 bulgu, hepsi kapatıldı)
+- **Hile:** duvara koşup geri çekilerek arkasını görme kapandı (görüş kontrolündeki ileri/yan noktalar artık duvarın içinden geçemiyor); gecikme yankısı göndermeyen istemciye fazladan geri sarma yok; atış son bakış yönüyle eşleşmek zorunda (arkaya "silent aim" yok, hızlı flick serbest); raunt sonu 6 sn'de de görüş filtresi açık; molotof duvar arkasını yakmıyor; yerdeki silah, bomba fırlatma, `throw` olayı ve flaş "kör oldu" mesajı duvar arkasındaki rakibi ele vermiyor; %3'lük hız toleransı kaldırıldı; ölüm maçında silah değiştirerek şarjör doldurma yok; izleyici bombanın kimde olduğunu gecikmeli görüyor.
+- **Kasma:** sadece botlara karşı oynanan maçlar XP/coin'in dörtte birini verir, galibiyet bonusu yok; seviye bonusu maç başı tavana dahil.
+- **Oynanış:** maçı bitiren rauntun sonuç ekranında çıkan oyuncu artık "terk" sayılmıyor; havada ölen taşıyıcının bombası yere düşüyor (botlar alabiliyor); kopma ile verilen leş bıçak ödülü değil silahın ödülünü veriyor; geri dönen oyuncu karşı takımda doğup "intihar" etmiyor ve yokken geçen rauntların parasını alıyor; silah oyununda tek pompalı atışla iki basamak atlanmıyor; maç sonu yerdeki silahlar yeni haritaya taşınmıyor.
+- **İstemci:** bağlantı koparsa oyun kendiliğinden aynı maça döner; mobilde bomba sayacı orta mesajlarla çakışmıyor; neon şehirde uzak pencere titremesi giderildi; leş kamerası duvar arkasından vuran katilde düzgün; her karede gereksiz bellek ayırma azaltıldı.
+- **Sunucu:** reddedilen giriş ve hesap silme denemeleri hız sınırlı.
 
 ### v3.4.1 — görüntü ve akıcılık
 - **Yanıp sönen ekran:** namlu ışıkları çok güçlüydü (bot atışları dahil her atış duvarları beyaza yakıyordu); ışık yumuşatıldı ve üst sınır kondu.

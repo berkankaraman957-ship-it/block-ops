@@ -640,7 +640,8 @@ class Game {
   // -------------------------------------------------------------------------
   // CONNECT / JOIN / LEAVE
   // -------------------------------------------------------------------------
-  async start(roomCode) {
+  async start(roomCode, auto) {
+    if (!auto) this.reconnectToken = null;   // the player chose something: stop retrying the old match
     const s = this.settings;
     s.name = $('inName').value.trim().slice(0, 16);
     s.room = roomCode;
@@ -815,12 +816,30 @@ class Game {
     n.on('rtc', (m) => this.voice.onSignal(m));
     n.on('talk', (m) => { if (m.on) this.talkers.set(m.i, m.n); else this.talkers.delete(m.i); this.renderVoice(); });
     n.on('picked', (m) => { this.sfx.draw(); this.hud.centerMsg('Alındı: ' + (WEAPONS[m.w] ? WEAPONS[m.w].name : m.w), 1500); });
-    n.on('disconnect', () => {
+    n.on('disconnect', (reason) => {
       if (!this.inGame) return;
+      const room = this.roomId;
       this.leave();
-      $('menuErr').textContent = 'Sunucu bağlantısı koptu (güncelleme yükleniyor olabilir).';
+      // the server closed us on purpose (same account connected elsewhere): stay in the menu
+      if (reason === 'io server disconnect') { $('menuErr').textContent = 'Bağlantı sunucu tarafından kapatıldı.'; return; }
+      // a short drop (Wi-Fi ↔ 4G, sleep): back into the same match by ourselves — the server keeps
+      // the seat, score and side for 75 s
+      this.reconnect(room);
       setTimeout(() => Updater.check(), 5000); setTimeout(() => Updater.check(), 30000);
     });
+  }
+
+  async reconnect(room) {
+    const waits = [1000, 2000, 4000, 4000, 4000, 5000, 5000];
+    const token = this.reconnectToken = {};
+    for (let i = 0; i < waits.length; i++) {
+      $('menuErr').textContent = `Bağlantı koptu — yeniden bağlanılıyor (${i + 1}/${waits.length})…`;
+      await new Promise((r) => { setTimeout(r, waits[i]); });
+      if (this.reconnectToken !== token || this.inGame) return;   // the player started something else
+      await this.start(room, true);
+      if (this.inGame) { $('menuErr').textContent = ''; return; }
+    }
+    if (this.reconnectToken === token) $('menuErr').textContent = 'Sunucuya yeniden bağlanılamadı (güncelleme yükleniyor olabilir). Biraz sonra tekrar dene.';
   }
 
   onKill(k) {
@@ -844,7 +863,11 @@ class Game {
       this.vm.cancelInspect();
       this.vibrate(220);
       const md = S.MODES[this.mode] || S.MODES.comp;
-      if (this.settings.killcam && k.k && k.k !== this.myId && this.remotes.has(k.k) && !md.respawn && this.phase !== 'gameover') {
+      // only a killer we actually saw in the replayed seconds (shot through a wall / smoke: no replay)
+      const kb = this.remotes.has(k.k) ? this.remotes.get(k.k).buf : [];
+      const tNow = this.net ? this.net.serverNow() : 0;
+      const sawKiller = kb.some((e) => !e.hidden && e.t >= tNow - KILLCAM_BEFORE - 300);
+      if (this.settings.killcam && k.k && k.k !== this.myId && sawKiller && !md.respawn && this.phase !== 'gameover') {
         this.killcam = { killer: k.k, name: k.kn, team: k.kt, w: k.w, hs: k.hs, kh: this.killInfo && this.killInfo.k === k.k ? this.killInfo.kh : '?', start: now, deathT: this.net.serverNow() };
       }
     } else if (k.k === this.myId && k.v !== this.myId) this.vibrate(25);
@@ -1092,6 +1115,7 @@ class Game {
     if (!this.alive || now < this.drawUntil || now - this.lastFireLocal < 700) return;
     if (!['live', 'warmup', 'post'].includes(this.phase)) return;
     const seq = ++this.shotSeq;
+    this.flushInputs();
     this.net.emit('shoot', { seq, yaw: +this.yaw.toFixed(5), pitch: +this.pitch.toFixed(5), t: Math.round(this.net.serverNow()), lob: lob ? 1 : 0 });
     this.lastFireLocal = now;
     this.vm.throwNade();
@@ -1107,6 +1131,7 @@ class Game {
     const seq = ++this.shotSeq;
     const dirs = S.shotDirections(w, this.yaw, this.pitch, recoil, spread, this.myNum, seq);
     const renderT = this.net.serverNow() - this.interpDelay;
+    this.flushInputs();
     this.net.emit('shoot', { seq, yaw: +this.yaw.toFixed(5), pitch: +this.pitch.toFixed(5), t: Math.round(renderT) });
     this.recoilIdx = idx + 1;
     this.lastFireLocal = now;
@@ -1563,6 +1588,13 @@ class Game {
     }
   }
 
+  /** send the inputs still waiting, with the current view, right before a shot (the server checks the
+   *  shot against the view it last heard of) */
+  flushInputs() {
+    if (!this.net) return;
+    if (this.sendBuf.length) { this.net.emit('input', this.sendBuf); this.sendBuf = []; this.lastSend = performance.now(); }
+  }
+
   updateRemote(r, renderT, dt, id) {
     const buf = r.buf;
     if (!buf.length) return;
@@ -1571,17 +1603,23 @@ class Game {
       if (buf[i].t <= renderT) { a = buf[i]; b = buf[i + 1] || buf[i]; break; }
     }
     if (renderT < buf[0].t) { a = b = buf[0]; }
-    // out of sight at this moment: not drawn (the avatar is kept for when they show up again)
-    if (a.hidden) { r.state = null; return; }
+    // out of sight at this moment: not drawn (the avatar is kept for when they show up again) —
+    // except the killer in our killcam, who holds the last pose we saw
+    if (a.hidden && this.killcam && this.killcam.killer === id) {
+      let k = buf.indexOf(a) - 1;
+      while (k >= 0 && buf[k].hidden) k--;
+      if (k < 0) { r.state = null; return; }
+      a = b = buf[k];
+    } else if (a.hidden) { r.state = null; return; }
     if (b.hidden) b = a;
     const f = b.t > a.t ? S.clamp((renderT - a.t) / (b.t - a.t), 0, 1) : 0;
-    const st = {
-      x: S.lerp(a.x, b.x, f), y: S.lerp(a.y, b.y, f), z: S.lerp(a.z, b.z, f),
-      yaw: S.lerpAngle(a.yw, b.yw, f), pitch: S.lerp(a.pt, b.pt, f),
-      crouch: !!(f < 0.5 ? a.c : b.c), alive: !!b.a, onGround: !!b.g,
-      speed: Math.hypot(S.lerp(a.vx, b.vx, f), S.lerp(a.vz, b.vz, f)), reloading: !!b.rl, planting: !!b.pl,
-      time: performance.now() / 1000, w: b.w
-    };
+    // one state object per player, refilled every frame (no garbage per frame)
+    const st = r._st || (r._st = {});
+    st.x = S.lerp(a.x, b.x, f); st.y = S.lerp(a.y, b.y, f); st.z = S.lerp(a.z, b.z, f);
+    st.yaw = S.lerpAngle(a.yw, b.yw, f); st.pitch = S.lerp(a.pt, b.pt, f);
+    st.crouch = !!(f < 0.5 ? a.c : b.c); st.alive = !!b.a; st.onGround = !!b.g;
+    st.speed = Math.hypot(S.lerp(a.vx, b.vx, f), S.lerp(a.vz, b.vz, f)); st.reloading = !!b.rl; st.planting = !!b.pl;
+    st.time = performance.now() / 1000; st.w = b.w;
     r.state = st;
     if (!st.alive && r.deathInfo && !r.avatar.deathDir) {
       r.avatar.deathDir = r.deathInfo.dir; r.avatar.deathHs = r.deathInfo.hs; r.avatar.helmetPopped = r.deathInfo.hm;
@@ -1602,7 +1640,7 @@ class Game {
     const R = this.renderer;
     R.resize();
     const pos = this.camPos || [32, 20, 32];
-    M4.perspective(this.proj, (this.fov || 78) * S.DEG, R.aspect, 0.05, 420);
+    M4.perspective(this.proj, (this.fov || 78) * S.DEG, R.aspect, 0.08, 420);   // near 0.08: depth precision for far scenery
     M4.compose(this.camWorld, pos[0], pos[1], pos[2], this.camPitch || 0, this.camYaw || 0, this.camRoll || 0, 1, 1, 1);
     M4.invertRigid(this.view, this.camWorld);
     M4.multiply(this.vp, this.proj, this.view);

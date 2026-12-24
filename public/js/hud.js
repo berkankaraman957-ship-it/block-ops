@@ -16,6 +16,7 @@ const NADE_SHORT = { he: 'HE', flash: 'FLAŞ', smoke: 'SİS', molotov: 'MOLOTOF'
 const NADES = S.GRENADE_ORDER;
 const SHORT = (id) => (WEAPONS[id] ? WEAPONS[id].name.split(' ')[0].toUpperCase() : id);
 
+const NADE_IDX = Object.fromEntries(NADES.map((n, i) => [n, i]));
 export class HUD {
   constructor(game) {
     this.g = game;
@@ -315,7 +316,7 @@ export class HUD {
   buildBuyMenu() {
     const cols = $('buyCols');
     const cats = [['TABANCA', BUY_LIST.pistols], ['AĞIR', BUY_LIST.heavy], ['SMG', BUY_LIST.smg], ['TÜFEK', BUY_LIST.rifles], ['BOMBA', BUY_LIST.grenades], ['EKİPMAN', BUY_LIST.gear]];
-    cols.innerHTML = '';
+    cols.innerHTML = ''; this.buyItems = null;
     for (const [title, list] of cats) {
       const c = document.createElement('div');
       c.className = 'buycat';
@@ -335,13 +336,14 @@ export class HUD {
     }
   }
   refreshBuy() {
+    if (!this.buyItems) this.buyItems = [...document.querySelectorAll('.buyitem')];
     const y = this.g.you;
     if (!y) return;
     this.set('buyMoney', '$' + y.m);
     const nd = y.nd || [];
-    const nadeIdx = Object.fromEntries(NADES.map((n, i) => [n, i]));
+    const nadeIdx = NADE_IDX;
     const free = !!(S.MODES[this.g.mode] || {}).freeBuy;
-    document.querySelectorAll('.buyitem').forEach((b) => {
+    this.buyItems.forEach((b) => {
       const id = b.dataset.id;
       const it = WEAPONS[id] || ITEMS[id];
       let price = it.price;

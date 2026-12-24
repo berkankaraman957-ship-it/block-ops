@@ -116,7 +116,7 @@ class Room {
     };
   }
 
-  addHuman(socket, name) {
+  addHuman(socket, name, team) {
     // two people with the same name in one room = easy impersonation in chat: number the newcomer
     const taken = new Set([...this.players.values()].map((q) => q.name.toLowerCase()));
     if (taken.has(name.toLowerCase())) {
@@ -127,7 +127,7 @@ class Room {
     const p = this.createPlayer(socket.id, name, false, socket);
     this.players.set(p.id, p);
     socket.join(this.id);
-    this.assignTeam(p, this.autoTeam());
+    this.assignTeam(p, team || this.autoTeam());   // a returning player waits as a spectator for their own seat
     return p;
   }
 
@@ -175,6 +175,7 @@ class Room {
     p.team = team;
     p.alive = false;
     if ((team === 'T' || team === 'CT') && !p.lockedTeam && this.matchRunning()) { p.lockedTeam = team; p.matchJoinAt = this.now(); }
+    if ((team === 'T' || team === 'CT') && !p.isBot && this.matchRunning() && this.humanFoes) this.humanFoes[team].add(p.acct || p.id);
     this.giveDefaults(p);
     if (this.phase === 'warmup' && team !== 'SPEC') { p.money = E.WARMUP_MONEY; this.spawn(p, -1); }
     else if (this.phase === 'freeze' && !this.mode.respawn && team !== 'SPEC') this.spawn(p, -1);   // still in time for this round
@@ -213,14 +214,20 @@ class Room {
     // leaving alive in a running round is a death (a quick disconnect / reconnect used to erase it and the enemy's kill)
     if (p.alive && !p.isBot && this.matchRunning() && this.phase === 'live' && !this.mode.respawn) {
       const k = p.lastAttacker && this.now() - p.lastAttackTime < 10000 ? this.players.get(p.lastAttacker) : null;
-      this.killPlayer(p, k && k !== p ? k : null, k ? 'suicide' : 'suicide', false);
+      // credited to the last attacker with the gun they hold (not 'suicide', which paid the knife bonus)
+      const kw = k && k !== p ? (k.weapons[k.slot] && k.weapons[k.slot].id) || 'knife' : 'suicide';
+      this.killPlayer(p, k && k !== p ? k : null, kw === 'knife' && k ? 'suicide' : kw, false);
     }
     if (p.alive) this.dropBombIfCarrier(p);
     if (p.socket) p.socket.leave(this.id);
     // leaving a running match counts as an abandon (no rewards, rank penalty in ranked) — but only
     // after a grace period: a dropped connection that comes back in time picks up where it left off.
     // Only someone who actually played a side abandons it (a spectator who leaves did not).
-    if (!p.isBot && p.acct && !p.recorded && this.matchRunning() && p.lockedTeam) {
+    const decided = !p.isBot && p.acct && !p.recorded && p.lockedTeam ? this.decidedWinner() : null;
+    if (decided) {
+      // the match is already decided (results pause after the last round): leaving now is no abandon
+      this.recordFor(p, this.resultFor(p, decided));
+    } else if (!p.isBot && p.acct && !p.recorded && this.matchRunning() && p.lockedTeam) {
       const acct = p.acct;
       this.leavers = this.leavers || new Map();
       const old = this.leavers.get(acct); if (old) clearTimeout(old.timer);
@@ -381,6 +388,7 @@ class Room {
         b: inp.b | 0
       });
       p.lastQueuedSeq = inp.s | 0;
+      p.lastRecvYaw = inp.y; p.lastRecvPitch = inp.p;   // the view the shot must match (no silent aim)
       // input-stream latency: the last snapshot time the client had seen. The lowest value over a
       // few seconds is the real round trip; a separate ping ack alone could be delayed on purpose
       if (finite(inp.a)) {
@@ -420,7 +428,9 @@ class Room {
         const cur = p.weapons[fw.slot];
         if (cur && cur.id === item) return reply(false, 'Bu silah zaten elinde');
         p.dmLoad[fw.slot] = item;
-        p.weapons[fw.slot] = { id: item, ammo: fw.mag, reserve: fw.reserve };
+        // a swapped-in gun keeps the old one's magazine fill (swapping must not be a free reload)
+        const fill = cur && WEAPONS[cur.id] && WEAPONS[cur.id].mag ? S.clamp(cur.ammo / WEAPONS[cur.id].mag, 0, 1) : 1;
+        p.weapons[fw.slot] = { id: item, ammo: Math.round(fw.mag * fill), reserve: fw.reserve };
         this.switchSlot(p, fw.slot, true);
         return reply(true, `${fw.name} (her doğuşta seninle)`);
       }
@@ -520,6 +530,10 @@ class Room {
     if (!finite(msg.yaw) || !finite(msg.pitch) || Math.abs(msg.yaw) > 1000) return;
     if (now < p.drawEnd - 60 || p.reloadEnd) return;
     if (p.planting || p.defusing) return;   // hands are busy with the bomb
+    // the shot goes where the player is seen looking (their latest input), not anywhere: silent aim
+    // fired behind the back while others saw them face away. 0.5 rad leaves room for a fast flick
+    if (p.lastRecvYaw != null && finite(msg.yaw) && finite(msg.pitch) &&
+      (Math.abs(S.wrapAngle(msg.yaw - p.lastRecvYaw)) > 0.5 || Math.abs(msg.pitch - p.lastRecvPitch) > 0.5)) return;
     const yaw = S.wrapAngle(msg.yaw), pitch = S.clamp(msg.pitch, -1.55, 1.55);
     p.protectUntil = 0;   // shooting ends spawn protection
     if (p.slot === 4) { p.lastShotSeq = msg.seq | 0; this.throwGrenade(p, yaw, pitch, !!msg.lob); return; }
@@ -557,9 +571,11 @@ class Room {
     // half the round trip + interpolation buffer + this connection's jitter
     // the smaller of: ping-ack round trip, and the input stream's own echo of our snapshots.
     // No echo (old / modified client) counts as 150 ms; jitter adds at most 40 ms
-    const inLag = p.inLagCur == null ? 150 : Math.min(p.inLagCur, p.inLagPrev == null ? Infinity : p.inLagPrev);
-    const rtt = Math.min(p.srvRtt == null ? 150 : p.srvRtt, inLag);
-    const maxBack = Math.min(CONFIG.MAX_REWIND_MS, rtt / 2 + 120 + Math.min(40, (p.srvJit || 0) * 3) + 40);
+    // no echo at all (a modified client leaving it out): no rewind beyond the interpolation delay
+    const echoed = p.inLagCur != null;
+    const inLag = echoed ? Math.min(p.inLagCur, p.inLagPrev == null ? Infinity : p.inLagPrev) : 0;
+    const rtt = Math.min(p.srvRtt == null ? inLag : p.srvRtt, inLag);
+    const maxBack = Math.min(CONFIG.MAX_REWIND_MS, rtt / 2 + 120 + (echoed ? Math.min(40, (p.srvJit || 0) * 3) : 0) + 40);
     const rewindT = finite(msg.t) ? S.clamp(msg.t, now - maxBack, now) : now;
     const summary = { dealt: 0, head: false, killed: false, victims: new Set() };
     const ends = [];
@@ -672,7 +688,8 @@ class Room {
     if (this.world.isSolid(Math.floor(g.x), Math.floor(g.y), Math.floor(g.z))) { g.x = eye[0]; g.y = eye[1]; g.z = eye[2]; }
     this.nades.push(g);
     // "who threw what": heard nearby only
-    this.emitFiltered('throw', { i: p.id, ty: type }, (q) => { const dx = q.x - p.x, dz = q.z - p.z; return q.team === p.team || dx * dx + dz * dz < 900; });
+    // "who threw what": the own side, and enemies who can see the thrower right now
+    this.emitFiltered('throw', { i: p.id, ty: type }, (q) => { if (q.team === p.team) return true; const v = this.visibleEnemies(q.team, now); return !v || v.has(p.id); });
     if (this.nadeCount(p) === 0) this.switchSlot(p, p.weapons[1] ? 1 : 2, true);
     else if (!p.nades[type]) this.switchSlot(p, 4, false);
     p.drawEnd = now + 450;
@@ -719,6 +736,8 @@ class Room {
       const OWNER_ID = f.owner, OWNER_TEAM = f.team;
       for (const q of this.players.values()) {
         if (!q.alive || Math.abs(q.y - f.y) > 1.6 || Math.hypot(q.x - f.x, q.z - f.z) > cfg.radius) continue;
+        // flames don't pass walls: the fire must reach the feet or the knees
+        if (!S.lineClear(this.world, [f.x, f.y + 0.3, f.z], [q.x, q.y + 0.25, q.z]) && !S.lineClear(this.world, [f.x, f.y + 0.3, f.z], [q.x, q.y + 0.8, q.z])) continue;
         if (q.id !== OWNER_ID && q.team === OWNER_TEAM && !CONFIG.FRIENDLY_FIRE) continue;
         const r = this.dealDamage(q, owner, cfg.dps * FIRE_TICK_MS / 1000, 'legs', 'molotov', [f.x, f.y, f.z]);
         if (owner && owner.socket && q !== owner && r.dealt > 0 && r.killed) owner.socket.emit('hitc', { d: r.dealt, hs: 0, k: 1 });
@@ -765,7 +784,11 @@ class Room {
         if (ms < 150) continue;
         q.blindUntil = Math.max(q.blindUntil, now + ms);
         if (q.socket) q.socket.emit('flashed', { d: ms });
-        if (owner && owner.socket && q !== owner && q.team !== owner.team) owner.socket.emit('msg', { text: `${q.name} kör oldu (${(ms / 1000).toFixed(1)} sn)` });
+        // the thrower only hears about players they can actually see (else a flash over a wall was a radar)
+        if (owner && owner.socket && q !== owner && q.team !== owner.team) {
+          const v = this.visibleEnemies(owner.team, now);
+          if (!v || v.has(q.id)) owner.socket.emit('msg', { text: `${q.name} kör oldu (${(ms / 1000).toFixed(1)} sn)` });
+        }
       }
     } else if (g.type === 'smoke') {
       this.smokes.push({ id: g.id, x: pos[0], y: pos[1] + 0.8, z: pos[2], t0: now });
@@ -979,6 +1002,8 @@ class Room {
   /** gun game: every kill = next weapon; knife kill also demotes the victim */
   gunGameAdvance(killer, victim, weaponId) {
     const L = this.mode.ladder;
+    // only a kill with the current step's gun counts (one shotgun blast killing two jumped a step)
+    if (weaponId !== L[killer.gg] && weaponId !== 'knife') return;
     if (weaponId === 'knife' && victim.gg > 0 && L[killer.gg] !== 'knife') { victim.gg--; if (victim.socket) victim.socket.emit('msg', { text: 'Bıçaklandın — bir silah geri düştün!' }); }
     killer.gg++;
     if (killer.gg >= L.length) {
@@ -995,8 +1020,13 @@ class Room {
 
   dropBombIfCarrier(p) {
     if (this.bomb.state === 'carried' && this.bomb.carrier === p.id) {
-      this.bomb = { state: 'dropped', x: p.x, y: p.y, z: p.z };
-      for (const s2 of this.teamSockets('T')) s2.emit('bomb', { e: 'dropped', x: r2(p.x), y: r2(p.y), z: r2(p.z), by: p.name });
+      // onto the ground below (a carrier shot in mid-jump left it hanging out of reach)
+      const bx = Math.floor(p.x), bz = Math.floor(p.z);
+      let y = Math.floor(p.y);
+      while (y > 1 && !this.world.isSolid(bx, y - 1, bz)) y--;
+      y = Math.min(p.y, y);
+      this.bomb = { state: 'dropped', x: p.x, y, z: p.z };
+      for (const s2 of this.teamSockets('T')) s2.emit('bomb', { e: 'dropped', x: r2(p.x), y: r2(y), z: r2(p.z), by: p.name });
     }
   }
 
@@ -1040,6 +1070,7 @@ class Room {
     if (this.mode.ranked) for (const t of ['T', 'CT']) while (this.teamCount(t) < this.perTeam && this.addBot(t));
     this.round = 0;
     const t0 = this.now();   // one timestamp: a player "joining" a millisecond after the start is no late joiner
+    this.humanFoes = { T: new Set(), CT: new Set() };   // humans who played each side (bots-only matches pay less)
     this.matchStartAt = t0;
     this.recordedAccts = new Set();   // an account gets ONE result per match (reconnects, second sockets)
     this.score = { T: 0, CT: 0 }; this.otBlock = 0;
@@ -1050,6 +1081,7 @@ class Room {
       p.roundsWon = 0; p.objective = false; p.gg = 0; p.recorded = false; p.dmLoad = {};
       p.lockedTeam = p.team === 'T' || p.team === 'CT' ? p.team : null;
       p.matchJoinAt = t0;
+      if (p.lockedTeam && !p.isBot) this.humanFoes[p.lockedTeam].add(p.acct || p.id);
       p.money = this.diff.startMoney;
       p.alive = false;
       this.giveDefaults(p);
@@ -1117,7 +1149,7 @@ class Room {
     this.buyEnd = now + (R.FREEZE + R.BUY_WINDOW) * 1000;
     for (const b of this.bots.values()) b.onRoundStart();
     for (const q of this.players.values()) {
-      if (q.socket) q.socket.emit('rstart', { rd: this.round, carrier: carrier && q.team !== 'CT' ? carrier.id : null, mode: M.id, set: this.duelSet || null });
+      if (q.socket) q.socket.emit('rstart', { rd: this.round, carrier: carrier && q.team === 'T' ? carrier.id : null, mode: M.id, set: this.duelSet || null });
     }
   }
 
@@ -1147,6 +1179,12 @@ class Room {
         if (loser === 'T' && planted) m += E.PLANT_TEAM_BONUS;
         p.money = Math.min(E.MAX, p.money + m);
       }
+    }
+    // dropped players earn their side's round money too (they come back with it)
+    for (const e of (this.leavers || new Map()).values()) {
+      const q = e.p;
+      if (q.lockedTeam === winner) q.money = Math.min(E.MAX, q.money + winMoney);
+      else if (q.lockedTeam === loser) q.money = Math.min(E.MAX, q.money + lossMoney + (loser === 'T' && planted ? E.PLANT_TEAM_BONUS : 0));
     }
     const bombHero = reason === 'defuse' ? this.players.get(this.bomb.defusedBy) : reason === 'bomb' ? this.players.get(this.bomb.planter) : null;
     if (bombHero && bombHero.team === winner) mvp = bombHero;
@@ -1192,6 +1230,7 @@ class Room {
       q.money = money; q.boughtWeapons = null; q.armor = 0; q.helmet = false; q.kit = false;
     }
     this.score = { T: this.score.CT, CT: this.score.T };
+    if (this.humanFoes) this.humanFoes = { T: this.humanFoes.CT, CT: this.humanFoes.T };
     this.lossStreak = { T: 0, CT: 0 };
     this.io.to(this.id).emit('half', { sc: this.score, ot: this.otBlock || 0 });
     this.broadcastMsg(msg);
@@ -1245,18 +1284,35 @@ class Room {
       vote: this.voteOpts.map((id) => [id, S.getMap(id).name])
     });
     this.flushLeavers();
-    const now = this.now(), length = Math.max(1, now - (this.matchStartAt || now));
     for (const p of this.players.values()) {
-      const team = this.resultTeam(p);
-      if (p.isBot || !p.acct || p.recorded || !team) continue;
-      let result = winner === 'DRAW' || p.forceDraw ? 'draw' : winner === team ? 'win' : 'loss';
-      // joined for less than half the match: neither the win nor the loss is really theirs
-      if (this.matchStartAt != null && p.matchJoinAt != null && p.matchJoinAt > this.matchStartAt && (now - p.matchJoinAt) / length < 0.5) result = 'draw';
-      // a win needs a part in it: AFK while bots carry the match is no win (no damage, kill or bomb work)
-      p.contributed = p.damageDealt >= 100 || p.kills > 0 || !!p.objective;
-      if (result === 'win' && !p.contributed) result = 'draw';
-      this.recordFor(p, result);
+      if (p.isBot || !p.acct || p.recorded || !this.resultTeam(p)) continue;
+      this.recordFor(p, this.resultFor(p, winner));
     }
+  }
+
+  /** win / loss / draw of one player for a match won by `winner` */
+  resultFor(p, winner) {
+    const team = this.resultTeam(p);
+    const now = this.now(), length = Math.max(1, now - (this.matchStartAt || now));
+    let result = winner === 'DRAW' || p.forceDraw ? 'draw' : winner === team ? 'win' : 'loss';
+    // joined for less than half the match: neither the win nor the loss is really theirs
+    if (this.matchStartAt != null && p.matchJoinAt != null && p.matchJoinAt > this.matchStartAt && (now - p.matchJoinAt) / length < 0.5) result = 'draw';
+    // a win needs a part in it: AFK while bots carry the match is no win (no damage, kill or bomb work)
+    p.contributed = p.damageDealt >= 100 || p.kills > 0 || !!p.objective;
+    if (result === 'win' && !p.contributed) result = 'draw';
+    return result;
+  }
+
+  /** after the deciding round, during the results pause: who has won (null = the match goes on) */
+  decidedWinner() {
+    if (this.phase !== 'post' || this.mode.respawn) return null;
+    const M = this.mode, total = this.score.T + this.score.CT;
+    const lead = Math.max(this.score.T, this.score.CT);
+    const leader = this.score.T > this.score.CT ? 'T' : this.score.CT > this.score.T ? 'CT' : 'DRAW';
+    if (lead >= this.winTarget(total)) return leader;
+    if (total >= M.maxRounds && !M.ot) return leader;
+    if (M.ot && total >= M.maxRounds && (total - M.maxRounds) % M.ot.rounds === 0 && (total - M.maxRounds) / M.ot.rounds + 1 > M.ot.max) return 'DRAW';
+    return null;
   }
 
   recordFor(p, result) {
@@ -1271,7 +1327,8 @@ class Room {
     const res = this.store.recordMatch(p.acct, {
       result, mode: this.mode.id, ranked: !!this.mode.ranked, map: this.mapId,
       kills: Math.max(0, p.kills), deaths: p.deaths, assists: p.assists, hs: p.headshots, mvps: p.mvps, dmg: p.damageDealt,
-      roundsWon: p.contributed === false ? 0 : p.roundsWon, score: [this.score[team] || 0, this.score[other] || 0]
+      roundsWon: p.contributed === false ? 0 : p.roundsWon, score: [this.score[team] || 0, this.score[other] || 0],
+      vsBots: !(this.humanFoes && this.humanFoes[other] && this.humanFoes[other].size > 0)
     });
     if (res && p.socket && result !== 'abandon') p.socket.emit('progress', res);
     if (res) { p.level = res.level; }
@@ -1373,6 +1430,7 @@ class Room {
           this.score = { T: 0, CT: 0 }; this.otBlock = 0;
           this.bomb = { state: 'none' };
           this.nades = []; this.smokes = [];
+          this.drops = []; this.dropKnown = null; this.dropListCache = null;   // last match's guns don't follow onto the new map
           this.io.to(this.id).emit('wreset', { map: this.mapId });
           for (const p of this.players.values()) { p.alive = false; p.respawnAt = 0; p.kills = p.deaths = p.assists = p.mvps = 0; p.gg = 0; p.recorded = false; p.lockedTeam = null; }
         }
@@ -1517,7 +1575,7 @@ class Room {
     for (const p of this.players.values()) {
       // movement allowance: lets a briefly lagging client catch up, but a client that goes silent
       // on purpose can bank at most 0.15 s (was 0.5 s → a 2.6 m "lag-switch" jump in one tick)
-      p.budget = Math.min(p.budget + elapsed * 1.03, p.inputQueue.length ? 0.25 : 0.15);
+      p.budget = Math.min(p.budget + elapsed, p.inputQueue.length ? 0.25 : 0.15);   // real time exactly (1.03 was a 3 % speedhack)
       if (p.reloadEnd && now >= p.reloadEnd) {
         const ws = p.weapons[p.slot];
         if (ws && p.slot !== 4) {
@@ -1588,14 +1646,17 @@ class Room {
   /** can `team` know about grenade g? its own always; an enemy one once a living teammate is near it or sees it */
   nadeSeenBy(team, g, now) {
     if (g.team === team) return true;
+    // just thrown, still in the thrower's hand: only for those who can see the thrower
+    if (now - g.t0 < 200) { const v = this.visibleEnemies(team, now); return !v || v.has(g.owner); }
     return this.posSeenBy(team, g.x, g.y, g.z, now);
   }
-  /** is a point within 30 m of, or in plain sight of, a living member of `team`? */
+  roundPlaying() { return this.phase === 'live' || this.phase === 'freeze' || this.phase === 'post'; }
+  /** is a point right next to, or in plain sight of, a living member of `team`? */
   posSeenBy(team, x, y, z, now) {
     for (const q of this.players.values()) {
       if (!q.alive || q.team !== team) continue;
       const dx = q.x - x, dz = q.z - z;
-      if (dx * dx + dz * dz < 900) return true;
+      if (dx * dx + dz * dz < 16) return true;   // right next to it (was 30 m: through walls)
       const eye = [q.x, q.y + 1.6, q.z], at = [x, y + 0.2, z];
       if (S.lineClear(this.world, eye, at) && !S.smokeBlocks(this.smokes, eye, at, now)) return true;
     }
@@ -1613,9 +1674,9 @@ class Room {
       const live = new Map(this.drops.map((d) => [d.id, d]));
       for (const d of this.drops) {
         const row = [d.id, d.wid, r2(d.x), r2(d.y), r2(d.z), r2(d.yaw), d.sk || ''];
-        if (known.has(d.id) || this.phase !== 'live' || this.posSeenBy(team, d.x, d.y, d.z, now)) known.set(d.id, row);
+        if (known.has(d.id) || !this.roundPlaying() || this.posSeenBy(team, d.x, d.y, d.z, now)) known.set(d.id, row);
       }
-      for (const [id, row] of known) if (!live.has(id) && (this.phase !== 'live' || this.posSeenBy(team, row[2], row[3], row[4], now))) known.delete(id);
+      for (const [id, row] of known) if (!live.has(id) && (!this.roundPlaying() || this.posSeenBy(team, row[2], row[3], row[4], now))) known.delete(id);
       this.dropListCache = this.dropListCache || {};
       this.dropListCache[team] = [...known.values()];
     }
@@ -1675,7 +1736,7 @@ class Room {
    * in the last 0.5 s. Outside live play everything is sent. Cost: ~2-3k cheap voxel rays/s per room.
    */
   visibleEnemies(team, now) {
-    if (this.phase !== 'live' && this.phase !== 'freeze') return null;   // null = everyone
+    if (this.phase === 'warmup' || this.phase === 'gameover') return null;   // null = everyone (no round being played)
     // full re-check every other tick (≈66 ms); in between, the last answer plus anyone who just died
     this.visCache = this.visCache || {};
     const c = this.visCache[team];
@@ -1700,7 +1761,7 @@ class Room {
       if (!e.alive) { seen.add(e.id); continue; }   // bodies lie where everyone saw them fall
       const key = team + e.id;
       // seen within the last 0.9 s stays sent: a peek that is visible on the screen must not blink
-      let vis = (memo.get(key) || 0) > now - 900, fresh = false;
+      let vis = memo.has(key) && memo.get(key) > now - 900, fresh = false;
       const eh = S.eyeHeight(e);
       for (let i = 0; i < mine.length && !vis; i++) {
         const m = mine[i];
@@ -1710,12 +1771,18 @@ class Room {
         // sight), hips, knees — plus where they will be a moment later
         const len = Math.hypot(dx, dz) || 1, sx = -dz / len * 0.4, sz = dx / len * 0.4;
         const px = e.x + e.vx * 0.25, pz = e.z + e.vz * 0.25;
-        const pts = [[e.x, e.y + eh + 0.15, e.z], [e.x + sx, e.y + eh - 0.25, e.z + sz], [e.x - sx, e.y + eh - 0.25, e.z - sz],
-          [e.x, e.y + 0.95, e.z], [e.x + sx, e.y + 0.45, e.z + sz], [e.x - sx, e.y + 0.45, e.z - sz], [px, e.y + 1.2, pz]];
+        // (offset / predicted points only count when reachable from the body itself: never through a wall)
+        const ec = [e.x, e.y + 1.0, e.z];
+        const pts = [[e.x, e.y + eh + 0.15, e.z], [e.x, e.y + 0.95, e.z]];
+        for (const pt of [[e.x + sx, e.y + eh - 0.25, e.z + sz], [e.x - sx, e.y + eh - 0.25, e.z - sz],
+          [e.x + sx, e.y + 0.45, e.z + sz], [e.x - sx, e.y + 0.45, e.z - sz], [px, e.y + 1.2, pz]]) if (S.lineClear(this.world, ec, pt)) pts.push(pt);
         // and from where the viewer's own eye can be: leaning a little either side or a step ahead
+        // (again only where that eye could really be, not inside / behind the wall in front of it)
         const mh = S.eyeHeight(m);
-        const eyes = [[m.x, m.y + mh, m.z], [m.x + sx * 0.8, m.y + mh, m.z + sz * 0.8], [m.x - sx * 0.8, m.y + mh, m.z - sz * 0.8],
-          [m.x + m.vx * 0.2, m.y + mh, m.z + m.vz * 0.2]];
+        const eye0 = [m.x, m.y + mh, m.z];
+        const eyes = [eye0];
+        for (const ey of [[m.x + sx * 0.8, m.y + mh, m.z + sz * 0.8], [m.x - sx * 0.8, m.y + mh, m.z - sz * 0.8],
+          [m.x + S.clamp(m.vx * 0.2, -0.6, 0.6), m.y + mh, m.z + S.clamp(m.vz * 0.2, -0.6, 0.6)]]) if (S.lineClear(this.world, eye0, ey)) eyes.push(ey);
         for (const eye of eyes) {
           for (const pt of pts) if (S.lineClear(this.world, eye, pt) && !S.smokeBlocks(this.smokes, eye, pt, now)) { vis = fresh = true; break; }
           if (vis) break;

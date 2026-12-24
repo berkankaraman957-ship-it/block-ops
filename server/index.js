@@ -366,9 +366,11 @@ io.on('connection', (socket) => {
   const teamSigLimit = limiter(3, 1000);
   const chatLimit = limiter(4, 3000);
 
+  const joinLimit = limiter(8, 60000);   // refused joins could be repeated (each one an account lookup) without end
   socket.on('join', async (data, ack) => {
     if (typeof ack !== 'function') return;
     if (player || socket._joining) return ack({ ok: false, err: 'Zaten bir odadasın' });
+    if (!joinLimit()) return ack({ ok: false, err: 'Çok sık deneme — birkaç saniye bekle' });
     socket._joining = true;
     data = data || {};
     // optional account login for persistent progress (never blocks playing if the DB is down)
@@ -419,7 +421,7 @@ io.on('connection', (socket) => {
       old.disconnect(true);
     }
     room = r;
-    player = room.addHuman(socket, askedName || (profile && nameOrEmpty(profile.name)) || cleanName(''));
+    player = room.addHuman(socket, askedName || (profile && nameOrEmpty(profile.name)) || cleanName(''), acct && room.hasLeaver(acct) ? 'SPEC' : null);
     if (acct) store.pin(acct);
     if (acct && profile) player.acct = acct;
     const rejoined = acct ? room.restoreLeaver(player, acct) : false;
@@ -478,8 +480,10 @@ io.on('connection', (socket) => {
     if (!needAcct(ack) || !actionLimit()) return;
     ack({ ok: true, list: await store.history(acct, 10) });
   });
+  const deleteLimit = limiter(3, 60000);
   socket.on('account:delete', async (data, ack) => {
     if (typeof ack !== 'function' || !data || !actionLimit()) return;
+    if (!deleteLimit()) return ack({ ok: false, err: 'db' });   // each try is a database lookup
     const code = cleanCode(data.code);
     const res = await store.deleteAccount(code, str(data.token || ''));
     if (res.ok && acct === code) acct = null;

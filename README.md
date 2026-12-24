@@ -6,12 +6,21 @@
 ```
 npm install
 npm start              # http://localhost:3000
-npm test               # 65 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, uzatma, hesaplar, adil oyun, güvenlik, her haritada tam bot maçı)
+npm test               # 67 otomatik test (fizik, isabet, ekonomi, bomba, haritalar, bombalar, zorluk, modlar, uzatma, hesaplar, adil oyun, güvenlik, her haritada tam bot maçı)
 npm run lint           # ESLint
 ```
 Sunucu Node 20+ ister; mobil derleme (Capacitor 8) için Node 22+ gerekir.
 ```
 ```
+
+### v3.5.0 — yönetim, hile tespiti, eğitim, Play Store
+- **Yönetim sayfası** (`/admin`): çevrimiçi odalar ve oyuncular, otomatik şüpheli işaretleri, oyuncu raporları, ban/ban kaldırma, anonim FPS istatistikleri. Render'da `ADMIN_TOKEN` (en az 16 karakter) ayarlanınca açılır.
+- **Hile tespiti:** sunucu her maçta tepki süresi (rakibin görüldüğü an → ilk isabet, ping düşülerek), kafa vuruşu ve isabet oranını ölçer; insan sınırının belirgin üstündekileri otomatik rapor olarak yazar. Otomatik ban yok, karar yöneticinin.
+- **Ban:** süreli/süresiz; banlı hesap giriş yapamaz, mağaza/arkadaş/maç kapalı, banlandığı anda bütün bağlantıları kapanır. Silinen hesabın kodu kimse tarafından yeniden açılamaz.
+- **İlk açılış eğitimi:** 7 adım (yürü, zıpla/eğil, bak, silah al, ateş et, şarjör, skor) + bomba kuralı; botlar eğitimde ateş etmez, ödül yok.
+- **Uyku koruması:** `keep-alive` akışı günde 3 kez `/health`'i çağırır; sağlık kontrolü 6 saatte bir veritabanına küçük bir sorgu atar → ücretsiz Supabase projesi boşta kalıp durmaz.
+- **Google Play:** imzalı AAB/APK derleyen `Android Play sürümü` ve tek seferlik `Android imza anahtarı oluştur` akışları.
+- **Güvenlik (4. tur devamı, 8 bulgu):** misafir sekmeyle bot cezasını atlatma, `auth`+tokensız `join` kuklaları, IPv6 /64 limitleri, bağlan-kop ile veritabanı yorma, lobide ban, silinen kodu yeniden açma, pin sızıntısı, yabancıdan oda daveti.
 
 ### v3.4.2 — 4. denetim turu (4 ajan, 25 bulgu, hepsi kapatıldı)
 - **Hile:** duvara koşup geri çekilerek arkasını görme kapandı (görüş kontrolündeki ileri/yan noktalar artık duvarın içinden geçemiyor); gecikme yankısı göndermeyen istemciye fazladan geri sarma yok; atış son bakış yönüyle eşleşmek zorunda (arkaya "silent aim" yok, hızlı flick serbest); raunt sonu 6 sn'de de görüş filtresi açık; molotof duvar arkasını yakmıyor; yerdeki silah, bomba fırlatma, `throw` olayı ve flaş "kör oldu" mesajı duvar arkasındaki rakibi ele vermiyor; %3'lük hız toleransı kaldırıldı; ölüm maçında silah değiştirerek şarjör doldurma yok; izleyici bombanın kimde olduğunu gecikmeli görüyor.
@@ -250,6 +259,19 @@ npx cloudflared tunnel --url http://localhost:3000
 Mağazaya çıkarmaya karar verirsen yukarıdaki **4. bölüm**deki imzalı `.aab` / Xcode adımlarını izle.
 
 ---
+
+## 🛡 Yönetim sayfası ve ban
+1. Render → servis → **Environment** → **Add Environment Variable**: `ADMIN_TOKEN` = kendin belirlediğin, en az 20 karakterli rastgele bir parola (kimseyle paylaşma). Kaydet; sunucu yeniden başlar.
+2. `https://blockops-server-kz4j.onrender.com/admin` adresini aç, parolayı gir.
+3. Şüpheli işaretleri ve raporlar listelenir; "banla" ile oyuncu kodunu forma taşı, süre seç, BANLA. Ban'ı aynı sayfadan kaldırabilirsin.
+Otomatik işaretler bir kişinin bakması içindir: tek bir şanslı maç yanlış alarm verebilir.
+
+## 📱 Google Play'e yükleme
+1. Google Play Console'da geliştirici hesabı aç (tek seferlik 25 $), "Uygulama oluştur" de. Gizlilik politikası adresi: `https://blockops-server-kz4j.onrender.com/privacy.html`.
+2. GitHub → **Actions** → **Android imza anahtarı oluştur** → Run workflow → kutuya `EVET` yaz. Bitince çıkan `BlockOps-imza-anahtari` dosyasını indir (1 gün saklanır) ve güvenli bir yere koy.
+3. GitHub → **Settings → Secrets and variables → Actions → New repository secret**: indirdiğin `OKU-BENI.txt`'teki 4 değeri ekle (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
+4. **Actions → Android Play sürümü → Run workflow.** Çıkan `BlockOps.aab` dosyasını Play Console → Sürüm → Dahili test'e yükle. Her yeni sürümde 4. adımı tekrarla (sürüm numarası kendiliğinden artar).
+5. Play Console'da "Google Play uygulama imzalama"yı açık bırak: yükleme anahtarı kaybolursa Google'dan sıfırlama istenebilir.
 
 ## Kontroller
 **PC (varsayılan — hepsi Kontroller sekmesinden değiştirilebilir):** WASD · Fare nişan/ateş · Sağ tık dürbün · Space zıpla · C/Ctrl eğil · Shift sessiz yürü · R şarjör · 1-3 silahlar · 4 bombalar · Q son silah · tekerlek silah değiştir · E kur/çöz/silah al · G silahı at · F incele · B market · Tab skor · M/Esc menü · Y/Enter sohbet · U takım sohbeti · V bas-konuş · N sonraki oyuncuyu izle · F3 performans.

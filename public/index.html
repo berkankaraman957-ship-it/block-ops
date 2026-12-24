@@ -95,10 +95,15 @@
               <option value="9" selected>9 bot — tam 5v5</option></select></label>
           </div>
           <label>ODA KODU <small>— arkadaşlarınla aynı kodu yazın</small><input id="inRoom" maxlength="8" autocomplete="off" spellcheck="false" placeholder="ör. EKIP1"></label>
+          <div id="tutOffer" class="tut-offer hidden">
+            <span>🎓 Oyunda yeni misin? 1 dakikalık eğitimle temel kontrolleri öğren.</span>
+            <button id="btnTutYes" class="mini">EĞİTİME BAŞLA</button><button id="btnTutNo" class="mini">GEREK YOK</button>
+          </div>
           <div class="cta">
             <button id="btnQuick" class="primary big">HIZLI OYNA</button>
             <button id="btnJoin" class="big">ODA KUR / KATIL</button>
           </div>
+          <div class="addrow"><button id="btnTutorial" class="mini">🎓 EĞİTİM</button></div>
           <div id="menuErr" class="err"></div>
         </div>
 
@@ -232,6 +237,12 @@
     <div id="bombStatus"></div>
     <div id="killfeed"></div>
     <div id="center"></div>
+    <div id="tutorial" class="tutorial hidden">
+      <div class="tut-head"><span id="tutStep">1/7</span><b id="tutTitle"></b></div>
+      <p id="tutText"></p>
+      <div id="tutDots" class="tut-dots"></div>
+      <div class="tut-btns"><button id="tutNext" class="mini primary hidden">HIZLI OYNA</button><button id="tutSkip" class="mini">GEÇ</button></div>
+    </div>
     <div id="bigMsg"></div>
     <div id="highlight" class="hidden"></div>
     <div id="killcamBar" class="hidden"></div>

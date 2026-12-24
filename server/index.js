@@ -140,17 +140,92 @@ const server = http.createServer((req, res) => {
     try { if (!res.headersSent) res.writeHead(500); res.end(); } catch { /* ignore */ }
   }
 });
+// ---------------------------------------------------------------------------
+// Admin API (reports, automatic cheat flags, performance, bans). Off unless ADMIN_TOKEN (16+ chars) is set.
+const ADMIN_TOKEN = (process.env.ADMIN_TOKEN || '').trim();
+const adminFails = new Map();   // ip -> { n, t }
+function adminOk(req) {
+  if (ADMIN_TOKEN.length < 16) return false;
+  const got = Buffer.from(String(req.headers['x-admin-token'] || ''));
+  const want = Buffer.from(ADMIN_TOKEN);
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+function jsonOut(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); }
+function readJson(req, max) {
+  return new Promise((resolve) => {
+    let size = 0; const parts = [];
+    req.on('data', (c) => { size += c.length; if (size > max) { req.destroy(); resolve(null); } else parts.push(c); });
+    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8') || '{}')); } catch { resolve(null); } });
+    req.on('error', () => resolve(null));
+  });
+}
+async function handleAdmin(req, res, url) {
+  if (ADMIN_TOKEN.length < 16) return jsonOut(res, 404, { err: 'Yönetim kapalı (Render ortam değişkeni ADMIN_TOKEN ayarlı değil)' });
+  const ip = ipOf(req);
+  const f = adminFails.get(ip) || { n: 0, t: Date.now() };
+  if (Date.now() - f.t > 600000) { f.n = 0; f.t = Date.now(); }
+  if (f.n >= 10) return jsonOut(res, 429, { err: 'Çok fazla hatalı deneme, 10 dakika bekle' });
+  if (!adminOk(req)) { f.n++; adminFails.set(ip, f); trimMap(adminFails, 5000); return jsonOut(res, 401, { err: 'Yönetim anahtarı hatalı' }); }
+  try {
+    if (url === '/api/admin/data' && req.method === 'GET') {
+      const list = [...rooms.values()].map((r) => ({ id: r.id, mode: r.mode.id, map: r.mapId, phase: r.phase, humans: r.humanCount(), score: r.score,
+        players: [...r.players.values()].filter((q) => !q.isBot).map((q) => ({ name: q.name, code: q.acct || '', team: q.team, k: q.kills, d: q.deaths })) }));
+      return jsonOut(res, 200, {
+        version: S.CONFIG.VERSION, rooms: list, flags: store.flags || [], reports: await store.listReports(150),
+        bans: store.listBans(), perf: perfSummary()
+      });
+    }
+    if ((url === '/api/admin/ban' || url === '/api/admin/unban') && req.method === 'POST') {
+      const body = await readJson(req, 2048);
+      const code = body ? cleanCode(str(body.code)) : '';
+      if (!code) return jsonOut(res, 400, { err: 'Geçerli bir oyuncu kodu gir' });
+      if (url === '/api/admin/unban') { await store.unban(code); return jsonOut(res, 200, { ok: true }); }
+      const days = S.clamp(Number(body.days) || 0, 0, 3650);
+      const row = await store.ban(code, str(body.reason), days);
+      // every connection of that account goes: game sockets and the lobby (friends / store) socket
+      for (const sk of io.sockets.sockets.values()) {
+        if (sk.data && sk.data.acct === code) { sk.emit('msg', { text: 'Bu hesap askıya alındı' }); sk.emit('banned', { reason: row.reason, until: row.until }); sk.disconnect(true); }
+      }
+      console.log('[admin] ban', code, row.until || 'süresiz', row.reason);
+      return jsonOut(res, 200, { ok: true, ban: row });
+    }
+    return jsonOut(res, 404, { err: 'yok' });
+  } catch (e) { console.warn('[admin]', e.message); return jsonOut(res, 500, { err: 'Sunucu hatası' }); }
+}
+
+// ---------------------------------------------------------------------------
+// Anonymous performance reports from game clients (no names, codes or addresses): to see on the admin
+// page how the game runs on real phones and computers
+const perfSamples = [];
+function perfSummary() {
+  const since = Date.now() - 7 * 86400e3;
+  const xs = perfSamples.filter((x) => x.t > since);
+  const med = (a) => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y); return Math.round(s[Math.floor(s.length / 2)]); };
+  const p10 = (a) => { if (!a.length) return null; const s = a.slice().sort((x, y) => x - y); return Math.round(s[Math.floor(s.length * 0.1)]); };
+  const group = (key) => {
+    const g = {};
+    for (const x of xs) (g[x[key]] = g[x[key]] || []).push(x.fps);
+    return Object.fromEntries(Object.entries(g).map(([k, v]) => [k, { n: v.length, median: med(v), p10: p10(v) }]));
+  };
+  return { n: xs.length, median: med(xs.map((x) => x.fps)), p10: p10(xs.map((x) => x.fps)), byDevice: group('dev'), byTier: group('tier'), byMap: group('map') };
+}
+
 function handleHttp(req, res) {
   let url;
   try { url = decodeURIComponent(req.url.split('?')[0]); } catch { res.writeHead(400); res.end(); return; }
   if (url.includes('\0')) { res.writeHead(400); res.end(); return; }
   if (url === '/health') {
+    // a real (tiny) database query at most every 6 h: the scheduled keep-alive in
+    // .github/workflows/keepalive.yml calls this, so the free Supabase project never goes idle and pauses
+    if (store.backend.name === 'supabase' && Date.now() - (store.lastDbCheck || 0) > 6 * 3600e3) { store.lastDbCheck = Date.now(); store.selfTest(); }
     // public: only coarse status, never the database error text (that goes to the logs)
     const dbOk = store.backend.name === 'supabase' ? store.dbOk !== false : (store.problem ? false : undefined);
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ ok: true, version: S.CONFIG.VERSION, db: store.backend.name, dbOk, rooms: rooms.size, players: [...rooms.values()].reduce((a, r) => a + r.humanCount(), 0) }));
     return;
   }
+  if (url.startsWith('/api/admin/')) { handleAdmin(req, res, url); return; }
+  if (url === '/admin') return sendFile(res, path.join(PUBLIC_DIR, 'admin.html'), false, req);
   if (url === '/version') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
     res.end(JSON.stringify({ build: BUILD_ID, version: S.CONFIG.VERSION, time: BUILD_TIME }));
@@ -200,23 +275,38 @@ const connPerIp = new Map();
 // Behind a proxy (Render → Cloudflare in front) the client address comes from X-Forwarded-For, read
 // from the end past our trusted proxies (server/clientip.js). TRUST_PROXY=0 ignores the header
 // (direct exposure / local play — there the header would be the client's own invention).
-const { clientIp, trusted: trustedIp } = require('./clientip');
+const { clientIp, trusted: trustedIp, netKey } = require('./clientip');
 const BEHIND_PROXY = process.env.TRUST_PROXY != null ? process.env.TRUST_PROXY === '1' : !!process.env.RENDER;
 let xffSeen = 0;
 function ipOf(socketOrReq) {
   const h = (socketOrReq.handshake || socketOrReq).headers || {};
   const direct = (socketOrReq.handshake ? socketOrReq.handshake.address : (socketOrReq.socket && socketOrReq.socket.remoteAddress)) || '?';
-  if (!BEHIND_PROXY) return direct;
+  if (!BEHIND_PROXY) return netKey(direct);
   const xff = h['x-forwarded-for'];
   if (xffSeen < 3 && xff) {   // shape only, never addresses
     xffSeen++;
     const chain = String(xff).split(',').map((x) => x.trim());
     console.log('[net] x-forwarded-for entries:', chain.length, '· trusted proxies:', chain.filter((x) => trustedIp(x)).length);
   }
-  return clientIp(direct, xff);
+  return netKey(clientIp(direct, xff));
 }
 // new accounts per network: 6 per 10 minutes (sockets are free, so a per-socket limit meant nothing)
 const newAcctByIp = new Map();
+/** a full table drops its OLDEST tenth (clearing it all reset everyone's limits at once) */
+function trimMap(map, max) {
+  if (map.size <= max) return;
+  let n = Math.ceil(max / 10);
+  for (const k of map.keys()) { map.delete(k); if (--n <= 0) break; }
+}
+/** database work per network: 40 per minute for logins, presence, account lookups and deletes
+ *  (per-socket limits alone were dodged by reconnecting over and over) */
+const dbBudget = new Map();
+function dbAllowed(ip) {
+  const now = Date.now(), e = dbBudget.get(ip) || { n: 0, t: now };
+  if (now - e.t > 60000) { e.n = 0; e.t = now; }
+  dbBudget.set(ip, e); trimMap(dbBudget, 20000);
+  return ++e.n <= 40;
+}
 function accountCreator(ip) {
   return () => {
     const now = Date.now();
@@ -224,7 +314,7 @@ function accountCreator(ip) {
     if (now - e.t > 600000) { e.n = 0; e.t = now; }
     if (e.n >= 6) return false;
     e.n++; newAcctByIp.set(ip, e);
-    if (newAcctByIp.size > 20000) newAcctByIp.clear();
+    trimMap(newAcctByIp, 20000);
     return true;
   };
 }
@@ -291,6 +381,7 @@ const parties = new Map();    // partyId -> { id, leader, members: Set<code> }
 const partyOf = new Map();    // code -> partyId
 const partyInvites = new Map(); // partyId -> Map<code, expiresAt>  (only invited codes may join)
 let partyCounter = 1;
+const banText = (ban) => 'Bu hesap askıya alındı' + (ban && ban.reason ? ` (${ban.reason})` : '') + (ban && ban.until ? ` — bitiş: ${new Date(ban.until).toLocaleDateString('tr-TR')}` : '');
 const cleanCode = (c) => str(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 function presenceOf(code, asker) {
   const pr = presence.get(code);
@@ -309,7 +400,7 @@ function canPing(from, to, kind, ms) {
   const k = kind + from + '>' + to, now = Date.now();
   if (now - (lastPing.get(k) || 0) < ms) return false;
   lastPing.set(k, now);
-  if (lastPing.size > 50000) lastPing.clear();
+  if (lastPing.size > 50000) for (const [key, t] of lastPing) if (now - t > 120000) lastPing.delete(key);   // expired ones only
   return true;
 }
 function sendToCode(code, ev, data) {
@@ -341,10 +432,15 @@ function refreshEquip(code, profile) {
   for (const r of rooms.values()) for (const p of r.players.values()) if (p.acct === code) { p.equip = Object.assign({}, profile.equipped); }
 }
 
+const connRate = new Map();   // ip -> { n, t }: new connections per minute
 io.use((socket, next) => {
   const ip = ipOf(socket);
   const n = connPerIp.get(ip) || 0;
   if (n >= MAX_CONN_PER_IP) return next(new Error('Bu ağdan çok fazla bağlantı var'));
+  const now = Date.now(), cr = connRate.get(ip) || { n: 0, t: now };
+  if (now - cr.t > 60000) { cr.n = 0; cr.t = now; }
+  if (++cr.n > 40) return next(new Error('Çok sık bağlanıldı, biraz bekle'));
+  connRate.set(ip, cr); trimMap(connRate, 20000);
   connPerIp.set(ip, n + 1);
   socket.once('disconnect', () => { const m = (connPerIp.get(ip) || 1) - 1; if (m > 0) connPerIp.set(ip, m); else connPerIp.delete(ip); });
   next();
@@ -377,13 +473,20 @@ io.on('connection', (socket) => {
     let profile = null;
     const askedName = nameOrEmpty(data.name);
     const nameRejected = !!str(data.name || '').trim() && !askedName;
+    // the account of a join comes only from its own code + key (an earlier 'auth' on this socket made
+    // puppets: seats without an account behind them that still passed the account checks)
+    acct = null;
+    if (data.code && data.token && !dbAllowed(ip)) { socket._joining = false; return ack({ ok: false, err: 'Çok sık deneme — birkaç saniye bekle' }); }
     if (data.code && data.token) {
       // a refused / empty name never overwrites the account's name
       const a = await store.auth(cleanCode(data.code), data.token, askedName, accountCreator(ip)).catch(() => null);
       if (a && a.ok) { acct = cleanCode(data.code); profile = a.profile; }
+      else if (a && a.err === 'banned') { socket._joining = false; return ack({ ok: false, err: banText(a.ban) }); }
     }
     socket._joining = false;
     if (socket.disconnected) return;   // left while we were loading the account
+    const ban = acct ? store.banOf(acct) : null;
+    if (ban) return ack({ ok: false, err: banText(ban) });
     if (data.mode === 'ranked' && !acct) return ack({ ok: false, err: 'Dereceli için hesap gerekli (sunucuya bağlanılamadı, tekrar dene)' });
     const code = cleanRoomCode(data.room);
     // ranked is matchmade only: a private ranked room let a player farm rank against an empty side
@@ -423,7 +526,7 @@ io.on('connection', (socket) => {
     room = r;
     player = room.addHuman(socket, askedName || (profile && nameOrEmpty(profile.name)) || cleanName(''), acct && room.hasLeaver(acct) ? 'SPEC' : null);
     if (acct) store.pin(acct);
-    if (acct && profile) player.acct = acct;
+    if (acct && profile) { player.acct = acct; socket.data.acct = acct; }
     const rejoined = acct ? room.restoreLeaver(player, acct) : false;
     if (profile) {
       player.acct = acct;
@@ -454,16 +557,18 @@ io.on('connection', (socket) => {
   const authLimit = limiter(6, 60000);
   socket.on('auth', async (data, ack) => {
     if (typeof ack !== 'function' || !data || !actionLimit()) return;
-    if (!authLimit()) return ack({ ok: false, err: 'db' });
+    if (!authLimit() || !dbAllowed(ip)) return ack({ ok: false, err: 'db' });
     const code = cleanCode(data.code);
     // a refused name is never written to the account (it used to become a new random name every visit)
     const nm = nameOrEmpty(data.name);
     const res = await store.auth(code, data.token, nm, accountCreator(ip)).catch(() => ({ ok: false, err: 'db' }));
     if (str(data.name).trim() && !nm) res.nameRejected = true;
-    if (res.ok) { acct = code; pinLobby(code); }
+    if (socket.disconnected) return;   // left while the database answered: no pin that nobody releases
+    if (res.ok) { acct = code; socket.data.acct = code; pinLobby(code); }
     ack(res);
   });
-  const needAcct = (ack) => { if (typeof ack !== 'function') return false; if (!acct || !store.cached(acct)) { ack({ ok: false, err: 'Önce hesaba bağlan' }); return false; } return true; };
+  // (a socket whose account was deleted or banned elsewhere since login can't use it any more)
+  const needAcct = (ack) => { if (typeof ack !== 'function') return false; if (!acct || !store.cached(acct) || socket.data.acct !== acct || store.banOf(acct)) { ack({ ok: false, err: 'Önce hesaba bağlan' }); return false; } return true; };
   socket.on('store:buy', (data, ack) => {
     if (!needAcct(ack) || !actionLimit()) return;
     const res = data && data.kind === 'agent' ? store.buyAgent(acct, str(data.id || '')) : store.buySkin(acct, str((data && data.id) || ''));
@@ -483,14 +588,29 @@ io.on('connection', (socket) => {
   const deleteLimit = limiter(3, 60000);
   socket.on('account:delete', async (data, ack) => {
     if (typeof ack !== 'function' || !data || !actionLimit()) return;
-    if (!deleteLimit()) return ack({ ok: false, err: 'db' });   // each try is a database lookup
+    if (!deleteLimit() || !dbAllowed(ip)) return ack({ ok: false, err: 'db' });   // each try is a database lookup
     const code = cleanCode(data.code);
     const res = await store.deleteAccount(code, str(data.token || ''));
-    if (res.ok && acct === code) acct = null;
+    if (res.ok) {
+      if (acct === code) acct = null;
+      // every other open connection of the deleted account loses it too (no spending, no presence)
+      for (const sk of io.sockets.sockets.values()) if (sk.data && sk.data.acct === code) sk.data.acct = null;
+      presence.delete(code);
+    }
     ack(res);
   });
   // ---- report a player (stored for moderation)
   const reportLimit = limiter(5, 60000);
+  const perfLimit = limiter(1, 20000);
+  socket.on('perf', (d) => {
+    if (!player || !room || !d || typeof d !== 'object' || !perfLimit()) return;
+    const fps = Number(d.fps), low = Number(d.low);
+    if (!Number.isFinite(fps) || fps <= 0 || fps > 1000) return;
+    const tiers = ['low', 'medium', 'high', 'ultra'];
+    perfSamples.push({ t: Date.now(), fps: Math.round(fps), low: Number.isFinite(low) ? Math.round(low) : null,
+      dev: d.mob ? 'mobil' : 'bilgisayar', tier: tiers.includes(d.tier) ? d.tier : 'diğer', map: room.mapId });
+    if (perfSamples.length > 3000) perfSamples.splice(0, perfSamples.length - 3000);
+  });
   socket.on('report', (data) => {
     if (!player || !data || !reportLimit()) return;
     const target = room.players.get(str(data.id || ''));
@@ -508,8 +628,8 @@ io.on('connection', (socket) => {
     if (ipE.n >= 10) { socket.emit('msg', { text: 'Çok fazla bildirim gönderdin, biraz sonra tekrar dene' }); return; }
     ipE.n++; reportsByIp.set(ip, ipE);
     reportedRecently.set(key, now);
-    if (reportedRecently.size > 50000) reportedRecently.clear();
-    if (reportsByIp.size > 20000) reportsByIp.clear();
+    trimMap(reportedRecently, 50000);
+    trimMap(reportsByIp, 20000);
     store.report({ reporter, target: target.acct || '', targetName: target.name, reason, room: room.id });
     socket.emit('msg', { text: `${target.name} bildirildi. Teşekkürler — moderasyon inceleyecek.` });
   });
@@ -579,16 +699,18 @@ io.on('connection', (socket) => {
   const helloLimit = limiter(10, 60000);
   socket.on('hello', async (data) => {
     const code = cleanCode(data && data.code);
-    if (code.length < 6 || !helloLimit()) return;
+    if (code.length < 6 || !helloLimit() || !dbAllowed(ip)) return;
     // Friend codes are public: without the secret token anyone could pose as someone else and
     // receive their invites / party. A DB outage ('db') must not break friends, so only a
     // definite mismatch is rejected.
     const helloName = nameOrEmpty(data && data.name);
     const a = await store.auth(code, str((data && data.token) || ''), helloName, accountCreator(ip)).catch(() => ({ ok: false, err: 'db' }));
+    if (!a.ok && a.err === 'banned') { socket.emit('party:error', banText(a.ban)); return; }
     if (!a.ok && a.err === 'limit') { socket.emit('party:error', 'Arkadaş sistemi: bu ağdan kısa sürede çok fazla yeni hesap açıldı, birkaç dakika sonra tekrar dene'); return; }
     if (!a.ok && a.err !== 'db') { socket.emit('party:error', 'Arkadaş sistemi: hesap anahtarı doğrulanamadı'); return; }
     if (socket.disconnected) return;
-    if (a.ok) { acct = code; pinLobby(code); }
+    if (socket.disconnected) return;
+    if (a.ok) { acct = code; socket.data.acct = code; pinLobby(code); }
     if (myCode && myCode !== code && presence.get(myCode) && presence.get(myCode).sid === socket.id) { presence.delete(myCode); leaveParty(myCode); }
     myCode = code;
     const prev = presence.get(code);
@@ -605,7 +727,7 @@ io.on('connection', (socket) => {
   const lookupLimit = limiter(10, 60000);
   socket.on('friends:exists', (code, ack) => {
     if (typeof ack !== 'function') return;
-    if (!myCode || !lookupLimit()) return ack(true);   // not logged in / too many lookups: no DB request (and don't block adding)
+    if (!myCode || !lookupLimit() || !dbAllowed(ip)) return ack(true);   // not logged in / too many lookups: no DB request (and don't block adding)
     code = cleanCode(code);
     if (code.length < 6) return ack(false);
     store.get(code).then((p) => ack(!!p), () => ack(true));   // database down: don't block adding
@@ -626,6 +748,9 @@ io.on('connection', (socket) => {
     const code = cleanCode(data && data.code), roomCode = cleanRoomCode(data && data.room);
     if (!myCode || !actionLimit() || !roomCode || !canPing(myCode, code, 'i', 15000)) return;
     const me = presence.get(myCode);
+    const them = presence.get(code);
+    // only to someone who has us as a friend, and only into the room we are really playing in
+    if (!them || !them.friends || !them.friends.has(myCode) || !me || me.room !== roomCode) return;
     const r = rooms.get(roomCode);
     sendToCode(code, 'friends:invite', { code: myCode, name: me ? me.name : '', room: roomCode, map: r ? r.map.name : '' });
   });

@@ -15,7 +15,7 @@
   // CONFIG
   // ---------------------------------------------------------------------------
   const CONFIG = {
-    VERSION: '3.4.2',
+    VERSION: '3.5.0',
     TICK_RATE: 30,            // server simulation + snapshot rate (Hz)
     INPUT_RATE: 60,           // client fixed input/physics step (Hz)
     INTERP_DELAY_MS: 100,     // base remote interpolation delay (client adapts to jitter)
@@ -95,6 +95,10 @@
       bomb: true, buy: true, win: 13, maxRounds: 24, half: 12, perTeam: 5, ranked: true, ot: OVERTIME },
     dm: { id: 'dm', label: 'ÖLÜM MAÇI', icon: '☠', desc: 'Takım ölüm maçı · anında yeniden doğ · bütün silahlar bedava · 50 leş',
       respawn: true, freeBuy: true, killLimit: 50, timeLimit: 480, perTeam: 5 },
+    // first-start tutorial: a private room, never ends, no rewards, bots walk around but do not shoot.
+    // Not in MODE_ORDER, so it is not offered in the mode list.
+    tutorial: { id: 'tutorial', label: 'EĞİTİM', icon: '🎓', desc: 'İlk adımlar', respawn: true, freeBuy: true, killLimit: 0, timeLimit: 0,
+      perTeam: 5, passiveBots: true, noReward: true, hidden: true },
     gungame: { id: 'gungame', label: 'SİLAH OYUNU', icon: '🔫', desc: 'Her leşte yeni silah · ' + GG_LADDER.length + '. silah bıçak · ilk bitiren kazanır',
       respawn: true, ladder: GG_LADDER, timeLimit: 600, perTeam: 5 },
     knife: { id: 'knife', label: 'SADECE BIÇAK', icon: '🔪', desc: 'Raunt tabanlı · yalnızca bıçak · ilk 8 raunt kazanır',

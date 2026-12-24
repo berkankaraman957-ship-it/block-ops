@@ -18,6 +18,7 @@ import { Friends } from './friends.js';
 import { LayoutEditor } from './layout.js';
 import { Account } from './account.js';
 import { buildScenery, SKIES } from './scenery.js';
+import { Tutorial } from './tutorial.js';
 
 const S = window.SHARED;
 const { CONFIG, WEAPONS, BTN } = S;
@@ -170,7 +171,7 @@ class Game {
     this.friends.connect(this.lobbyUrl);
     this.pollOnline();
     setInterval(() => this.pollOnline(), 20000);
-    $('newsBody').innerHTML = '<b>v' + CONFIG.VERSION + '</b> · ⏱ 12-12 olursa MR3 uzatma<br>' + (isTouch ? '' : '⌨ Tuş atama (Kontroller sekmesi)<br>') + '🔌 Bağlantın koparsa aynı maça geri dön<br>🛡 Daha sıkı hile koruması<br>🎖 Profil, seviye, rütbe<br>🛒 Her silaha özel kaplama koleksiyonu (85 kaplama)<br>🏆 Dereceli · ☠ Ölüm Maçı · 🔫 Silah Oyunu · 🔪 Bıçak · ⚔ 1v1<br>🔥 Molotof + 💥 duvar kıran C4<br>🗺 2 yeni harita + harita oylaması<br>🎥 Leş kamerası · 🎉 Parti sistemi';
+    $('newsBody').innerHTML = '<b>v' + CONFIG.VERSION + '</b> · 🎓 Yeni oyuncular için eğitim (Oyna sekmesi)<br>🛡 Otomatik hile tespiti<br>⏱ 12-12 olursa MR3 uzatma<br>' + (isTouch ? '' : '⌨ Tuş atama (Kontroller sekmesi)<br>') + '🔌 Bağlantın koparsa aynı maça geri dön<br>🛡 Daha sıkı hile koruması<br>🎖 Profil, seviye, rütbe<br>🛒 Her silaha özel kaplama koleksiyonu (85 kaplama)<br>🏆 Dereceli · ☠ Ölüm Maçı · 🔫 Silah Oyunu · 🔪 Bıçak · ⚔ 1v1<br>🔥 Molotof + 💥 duvar kıran C4<br>🗺 2 yeni harita + harita oylaması<br>🎥 Leş kamerası · 🎉 Parti sistemi';
     this.applyShowcaseCosmetics();
     window.addEventListener('resize', () => this.renderer.resize());
     window.addEventListener('orientationchange', () => setTimeout(() => this.renderer.resize(), 200));
@@ -523,6 +524,20 @@ class Game {
     $('inShowFps').addEventListener('change', () => { s.showFps = $('inShowFps').checked; saveSettings(s); this.showStats = s.showFps; $('stats').classList.toggle('hidden', !this.showStats); });
 
     $('btnQuick').addEventListener('click', () => this.start(''));
+    // first-start tutorial
+    this.tutorial = new Tutorial(this, isTouch);
+    const tutStart = () => { $('tutOffer').classList.add('hidden'); this.tutorial.start(); };
+    $('btnTutorial').addEventListener('click', tutStart);
+    $('btnTutYes').addEventListener('click', tutStart);
+    $('btnTutNo').addEventListener('click', () => { $('tutOffer').classList.add('hidden'); this.settings.tutorialDismissed = true; this.persistSettings(); });
+    if (!this.settings.tutorialDone && !this.settings.tutorialDismissed) $('tutOffer').classList.remove('hidden');
+    $('tutSkip').addEventListener('click', () => {
+      const fin = this.tutorial.steps[this.tutorial.i].final;
+      this.tutorial.stop(true);
+      if (!fin) this.leave();   // skipped: back to the menu; finished: stay and play around
+      else if (this.paused) this.setPaused(false);
+    });
+    $('tutNext').addEventListener('click', () => { this.tutorial.stop(true); this.leave(); setTimeout(() => this.start(''), 300); });
     $('btnJoin').addEventListener('click', () => {
       const code = $('inRoom').value.trim().toUpperCase() || Math.random().toString(36).slice(2, 7).toUpperCase();
       $('inRoom').value = code;
@@ -555,7 +570,7 @@ class Game {
     window.addEventListener('keydown', unlockAudio);
     window.addEventListener('touchstart', unlockAudio, { passive: true });
 
-    I.on('reload', () => this.requestReload());
+    I.on('reload', () => { this.requestReload(); if (this.tutorial) this.tutorial.reload(); });
     I.on('slot1', () => this.switchTo(1));
     I.on('slot2', () => this.switchTo(2));
     I.on('slot3', () => this.switchTo(3));
@@ -565,7 +580,7 @@ class Game {
     I.on('prevWeapon', () => this.cycleWeapon(-1));
     I.on('scope', () => this.toggleScope());
     I.on('buy', () => this.toggleBuy());
-    I.on('scoreboard', (on) => { if (this.inGame) this.hud.setScoreboard(on); });
+    I.on('scoreboard', (on) => { if (this.inGame) { this.hud.setScoreboard(on); if (on && this.tutorial) this.tutorial.board(); } });
     I.on('teamMenu', () => { if (this.endOpen) { this.closeEnd(); return; } if (this.inGame) this.setPaused(!this.paused); });
     I.on('tapLook', () => { if (this.inGame && !this.alive && !this.paused) this.nextSpectate(); });
     I.on('stats', () => { this.showStats = !this.showStats; $('stats').classList.toggle('hidden', !this.showStats); });
@@ -594,6 +609,7 @@ class Game {
   }
 
   setPaused(p, fromLock) {
+    if (p && isTouch && this.tutorial) this.tutorial.board();   // on phones the scoreboard is in the pause menu
     this.paused = p;
     if (p && !fromLock && !isTouch) this.input.releaseLock();   // M used to open the menu with the mouse still captured
     $('pause').classList.toggle('hidden', !p);
@@ -640,7 +656,9 @@ class Game {
   // -------------------------------------------------------------------------
   // CONNECT / JOIN / LEAVE
   // -------------------------------------------------------------------------
-  async start(roomCode, auto) {
+  persistSettings() { saveSettings(this.settings); }
+
+  async start(roomCode, auto, override) {
     if (!auto) this.reconnectToken = null;   // the player chose something: stop retrying the old match
     const s = this.settings;
     s.name = $('inName').value.trim().slice(0, 16);
@@ -658,8 +676,8 @@ class Game {
       await this.net.connect(url);
       this.bindNet();
       $('loadingText').textContent = 'Odaya katılınıyor...';
-      const res = await this.net.join({ name: s.name, room: roomCode, bots: parseInt(s.bots, 10) || 0, map: s.map, difficulty: s.difficulty, mode: s.mode,
-        code: this.friends.code, token: this.friends.token });
+      const res = await this.net.join(Object.assign({ name: s.name, room: roomCode, bots: parseInt(s.bots, 10) || 0, map: s.map, difficulty: s.difficulty, mode: s.mode,
+        code: this.friends.code, token: this.friends.token }, override || {}));
       this.onJoined(res);
       if (res.rejoined) setTimeout(() => this.hud.centerMsg('Maçına geri döndün — skorun ve takımın korundu', 4000), 800);
       if (res.nameRejected) setTimeout(() => this.hud.centerMsg('Seçtiğin isim kabul edilmedi (uygunsuz / boş) — Ayarlar\'dan başka bir isim seç', 5000), 1200);
@@ -697,6 +715,7 @@ class Game {
 
   leave() {
     clearTimeout(this._endT);
+    if (this.tutorial && this.tutorial.active) this.tutorial.stop(false);
     if (this.chatOpen) this.closeChat();
     const ci = $('chatInput'); ci.classList.add('hidden'); ci.value = ''; ci.blur();
     this.voice.stop();
@@ -724,7 +743,7 @@ class Game {
     const n = this.net;
     n.on('snap', (m) => this.onSnap(m));
     n.on('shot', (m) => this.onRemoteShot(m));
-    n.on('hitc', (m) => { this.hud.hitmarker(m.hs); this.sfx.hit(m.hs); if (m.k) { this.sfx.kill(); this.vibrate([18, 40, 18]); } });
+    n.on('hitc', (m) => { if (this.tutorial) this.tutorial.hit(); this.hud.hitmarker(m.hs); this.sfx.hit(m.hs); if (m.k) { this.sfx.kill(); this.vibrate([18, 40, 18]); } });
     n.on('dmg', (m) => {
       let ang = null;
       if (m.f) {
@@ -1239,8 +1258,20 @@ class Game {
     this.hitch = rawDt > 0.1 || document.hidden;
     if (!this.hitch) { this.fpsAcc += dt; this.fpsFrames++; }
     if (this.fpsAcc >= 0.5) { this.fps = Math.round(this.fpsFrames / this.fpsAcc); this.fpsAcc = 0; this.fpsFrames = 0; }
+    // anonymous performance report once a minute while playing (no names: fps, quality, phone or not)
+    if (this.inGame && !this.hitch && this.fps) {
+      const pr = this.perfRep || (this.perfRep = { t: 0, s: [] });
+      if (this.fpsAcc === 0) pr.s.push(this.fps);
+      pr.t += dt;
+      if (pr.t >= 60 && pr.s.length >= 20 && this.net) {
+        const xs = pr.s.slice().sort((x, y) => x - y);
+        this.net.emit('perf', { fps: xs[Math.floor(xs.length / 2)], low: xs[Math.floor(xs.length * 0.05)], tier: this.tierId, mob: isTouch ? 1 : 0 });
+        pr.t = 0; pr.s = [];
+      }
+    }
     try {
       if (this.inGame) this.updateGame(dt, t); else this.updateMenu(dt);
+      if (this.tutorial) this.tutorial.update();
       this.render(dt);
       if (!window.__splash.done) window.__splash.tick(this);
     } catch (err) {
@@ -1572,7 +1603,8 @@ class Game {
     const mv = this.input.move();
     const b = this.input.buttons();
     const inp = { s: ++this.seq, x: mv.mx, z: mv.mz, y: +this.yaw.toFixed(4), p: +this.pitch.toFixed(4), b };
-    this.sendBuf.push(this.lastSnapT ? Object.assign({ a: this.lastSnapT }, inp) : inp);
+    if (this.lastSnapT) inp.a = this.lastSnapT;
+    this.sendBuf.push(inp);   // the same object as in the prediction list (see flushInputs)
     if (!this.alive || (this.myTeam !== 'T' && this.myTeam !== 'CT')) return;
     this.pending.push(inp);
     if (this.pending.length > 240) this.pending.shift();
@@ -1592,6 +1624,10 @@ class Game {
    *  shot against the view it last heard of) */
   flushInputs() {
     if (!this.net) return;
+    // the input not yet sent carries the current view (same object as in the prediction replay list,
+    // so client and server simulate it alike): the server compares the shot with it
+    const last = this.sendBuf[this.sendBuf.length - 1];
+    if (last) { last.y = +this.yaw.toFixed(4); last.p = +this.pitch.toFixed(4); }
     if (this.sendBuf.length) { this.net.emit('input', this.sendBuf); this.sendBuf = []; this.lastSend = performance.now(); }
   }
 

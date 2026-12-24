@@ -222,6 +222,7 @@ class BotBrain {
 
   fire(now, yaw, pitch) {
     const p = this.p, room = this.room, sk = this.skill;
+    if (room.mode.passiveBots) return;   // tutorial targets
     if (p.slot === 4) {
       room.onShoot(p, { seq: ++this.shotSeq, yaw, pitch, t: now });
       return;

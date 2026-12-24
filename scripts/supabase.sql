@@ -53,3 +53,12 @@ alter table public.reports enable row level security;
 -- Eski maç geçmişini temizlemek için (isteğe bağlı, elle çalıştır):
 --   delete from public.matches where created_at < now() - interval '180 days';
 --   delete from public.reports where created_at < now() - interval '365 days';
+
+-- v3.5: askıya alınan hesaplar (yönetim sayfasından). Oyuncu kaydına dokunmaz.
+create table if not exists public.bans (
+  player_id   text primary key,
+  reason      text not null default '',
+  until       timestamptz,                          -- null = süresiz
+  created_at  timestamptz not null default now()
+);
+alter table public.bans enable row level security;

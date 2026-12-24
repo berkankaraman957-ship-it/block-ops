@@ -609,3 +609,21 @@ body:not(.touch) .pane[data-pane="controls"] .touchOnly, body:not(.touch) .pane[
 .pane[data-pane="controls"] { display: flex; flex-direction: column; }
 .pane[data-pane="controls"]:not(.on) { display: none; }
 .map-card:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* first-start tutorial */
+.tut-offer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; margin: 6px 0 10px;
+  border: 1px solid var(--acc); border-radius: 8px; background: rgba(245, 166, 35, 0.08); }
+.tut-offer span { flex: 1; min-width: 200px; }
+.tutorial { position: fixed; z-index: 60; top: calc(64px + var(--safe-t, 0px)); left: 50%; transform: translateX(-50%); width: min(420px, 92vw);
+  background: rgba(12, 15, 20, 0.88); border: 1px solid var(--acc); border-radius: 10px; padding: 12px 14px; pointer-events: auto; z-index: 30; }
+.tut-head { display: flex; align-items: center; gap: 10px; }
+.tut-head span { background: var(--acc); color: #111; font-weight: 800; border-radius: 6px; padding: 1px 7px; font-size: 12px; }
+.tut-head b { font-size: 16px; letter-spacing: .03em; }
+.tutorial p { margin: 8px 0; font-size: 14px; line-height: 1.4; }
+.tut-dots { display: flex; gap: 5px; margin: 6px 0; }
+.tut-dots i { width: 22px; height: 4px; border-radius: 2px; background: #333a48; }
+.tut-dots i.on { background: var(--ok, #3ecf8e); }
+.tut-dots i.cur { background: var(--acc); }
+.tut-btns { display: flex; gap: 8px; justify-content: flex-end; }
+body.touch .tutorial { top: calc(10px + var(--safe-t, 0px)); width: min(380px, 60vw); padding: 8px 10px; }
+body.touch .tutorial p { font-size: 12px; margin: 4px 0; }

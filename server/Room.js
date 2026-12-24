@@ -19,6 +19,7 @@ const COS = require('../shared/cosmetics.js');
 const RESPAWN_MS = 2000, PROTECT_MS = 1500, FIRE_TICK_MS = 250;
 const emptyNades = () => ({ he: 0, flash: 0, smoke: 0, molotov: 0, breach: 0 });
 const R = CONFIG.ROUND, E = CONFIG.ECON, BB = CONFIG.BOMB, GN = CONFIG.GRENADE;
+const AC = require('./anticheat');
 const SPEC_DELAY = 2500;   // ms a spectator lags behind live rounds
 const REJOIN_GRACE = +process.env.REJOIN_GRACE_MS || 75000;   // a dropped player may come back this long without an abandon
 
@@ -175,7 +176,6 @@ class Room {
     p.team = team;
     p.alive = false;
     if ((team === 'T' || team === 'CT') && !p.lockedTeam && this.matchRunning()) { p.lockedTeam = team; p.matchJoinAt = this.now(); }
-    if ((team === 'T' || team === 'CT') && !p.isBot && this.matchRunning() && this.humanFoes) this.humanFoes[team].add(p.acct || p.id);
     this.giveDefaults(p);
     if (this.phase === 'warmup' && team !== 'SPEC') { p.money = E.WARMUP_MONEY; this.spawn(p, -1); }
     else if (this.phase === 'freeze' && !this.mode.respawn && team !== 'SPEC') this.spawn(p, -1);   // still in time for this round
@@ -245,6 +245,16 @@ class Room {
     else if (!p.isBot) this.fillEmptyTeams();
   }
 
+  /** a real opponent: another account on the other side, still here, there for at least half the match
+   *  (a guest tab that joined for a second and left used to lift the bots-only reward cut) */
+  hasRealFoe(p, other) {
+    const now = this.now(), length = Math.max(1, now - (this.matchStartAt || now));
+    for (const q of this.players.values()) {
+      if (q.isBot || !q.acct || q.acct === p.acct || q.lockedTeam !== other) continue;
+      if (q.matchJoinAt == null || q.matchJoinAt <= (this.matchStartAt || 0) || (now - q.matchJoinAt) / length >= 0.5) return true;
+    }
+    return false;
+  }
   unpinLeaver(acct) { if (this.store && this.store.unpin) this.store.unpin(acct); }
   /** take a bot out: right away, or — if it is alive in a running round — when the round ends */
   retireBot(bot) {
@@ -586,6 +596,8 @@ class Room {
       if (res.hitPlayer) hitAny = true;
       if (!normal && res.normal) { normal = res.normal; bt = res.blockType; }
     }
+    AC.onShot(p, w, summary);
+    if (this.seenAt) for (const v of summary.victims) AC.onHit(p, v, this.seenAt.get(p.team + v.id), now);
     if (summary.dealt > 0 && p.socket) p.socket.emit('hitc', { d: Math.round(summary.dealt), hs: summary.head ? 1 : 0, k: summary.killed ? 1 : 0 });
     // Shots carry the shooter's exact position: only players who could hear them (or whose
     // surroundings the bullets hit) get them, not the whole map. Teammates / spectators always.
@@ -877,6 +889,7 @@ class Room {
       const r = this.dealDamage(best.q, p, dmg, best.part, w.id);
       if (summary) {
         summary.dealt += r.dealt;
+        if (r.dealt > 0) summary.victims.add(best.q);
         if (best.part === 'head' && r.dealt > 0) summary.head = true;
         if (r.killed) summary.killed = true;
       }
@@ -1070,7 +1083,6 @@ class Room {
     if (this.mode.ranked) for (const t of ['T', 'CT']) while (this.teamCount(t) < this.perTeam && this.addBot(t));
     this.round = 0;
     const t0 = this.now();   // one timestamp: a player "joining" a millisecond after the start is no late joiner
-    this.humanFoes = { T: new Set(), CT: new Set() };   // humans who played each side (bots-only matches pay less)
     this.matchStartAt = t0;
     this.recordedAccts = new Set();   // an account gets ONE result per match (reconnects, second sockets)
     this.score = { T: 0, CT: 0 }; this.otBlock = 0;
@@ -1078,16 +1090,16 @@ class Room {
     const M = this.mode;
     for (const p of this.players.values()) {
       p.kills = p.deaths = p.assists = p.mvps = p.damageDealt = p.headshots = 0;
+      p.ac = null;
       p.roundsWon = 0; p.objective = false; p.gg = 0; p.recorded = false; p.dmLoad = {};
       p.lockedTeam = p.team === 'T' || p.team === 'CT' ? p.team : null;
       p.matchJoinAt = t0;
-      if (p.lockedTeam && !p.isBot) this.humanFoes[p.lockedTeam].add(p.acct || p.id);
       p.money = this.diff.startMoney;
       p.alive = false;
       this.giveDefaults(p);
     }
     if (M.respawn) {
-      const goal = M.killLimit ? `${M.killLimit} leşe ilk ulaşan takım kazanır` : `${M.ladder.length} silahı ilk bitiren kazanır`;
+      const goal = M.killLimit ? `${M.killLimit} leşe ilk ulaşan takım kazanır` : M.ladder ? `${M.ladder.length} silahı ilk bitiren kazanır` : 'serbest antrenman';
       this.broadcastMsg(`${M.label} BAŞLIYOR · ${this.map.name} · ${goal}`);
       this.resetWorld();
       this.bomb = { state: 'none' };
@@ -1107,7 +1119,7 @@ class Room {
   startRound() {
     for (const q of [...this.players.values()]) if (q.leaveAtRoundEnd) this.removePlayer(q.id);
     this.round++;
-    this.visMemo = null;
+    this.visMemo = null; this.seenAt = null;
     this.resetWorld();
     const now = this.now();
     const M = this.mode;
@@ -1230,7 +1242,6 @@ class Room {
       q.money = money; q.boughtWeapons = null; q.armor = 0; q.helmet = false; q.kit = false;
     }
     this.score = { T: this.score.CT, CT: this.score.T };
-    if (this.humanFoes) this.humanFoes = { T: this.humanFoes.CT, CT: this.humanFoes.T };
     this.lossStreak = { T: 0, CT: 0 };
     this.io.to(this.id).emit('half', { sc: this.score, ot: this.otBlock || 0 });
     this.broadcastMsg(msg);
@@ -1284,6 +1295,11 @@ class Room {
       vote: this.voteOpts.map((id) => [id, S.getMap(id).name])
     });
     this.flushLeavers();
+    // statistical cheat check for every human of this match (guests too): flagged for a person to review
+    for (const p of this.players.values()) {
+      const v = !p.isBot && !this.mode.noReward && (p.team === 'T' || p.team === 'CT') ? AC.verdict(p) : null;
+      if (v && this.store && this.store.flag) this.store.flag({ code: p.acct || '', name: p.name, room: this.id, mode: this.mode.id, ...v });
+    }
     for (const p of this.players.values()) {
       if (p.isBot || !p.acct || p.recorded || !this.resultTeam(p)) continue;
       this.recordFor(p, this.resultFor(p, winner));
@@ -1316,7 +1332,7 @@ class Room {
   }
 
   recordFor(p, result) {
-    if (!this.store || p.recorded) return;
+    if (!this.store || p.recorded || this.mode.noReward) return;
     p.recorded = true;
     if (this.recordedAccts) {
       if (this.recordedAccts.has(p.acct)) return;
@@ -1328,7 +1344,7 @@ class Room {
       result, mode: this.mode.id, ranked: !!this.mode.ranked, map: this.mapId,
       kills: Math.max(0, p.kills), deaths: p.deaths, assists: p.assists, hs: p.headshots, mvps: p.mvps, dmg: p.damageDealt,
       roundsWon: p.contributed === false ? 0 : p.roundsWon, score: [this.score[team] || 0, this.score[other] || 0],
-      vsBots: !(this.humanFoes && this.humanFoes[other] && this.humanFoes[other].size > 0)
+      vsBots: !this.hasRealFoe(p, other)
     });
     if (res && p.socket && result !== 'abandon') p.socket.emit('progress', res);
     if (res) { p.level = res.level; }
@@ -1449,7 +1465,7 @@ class Room {
     if (M.killLimit && (this.score.T >= M.killLimit || this.score.CT >= M.killLimit)) {
       return this.endMatch(this.score.T >= M.killLimit ? 'T' : 'CT', null);
     }
-    if (now >= this.phaseEnd) {
+    if (M.timeLimit && now >= this.phaseEnd) {   // (no time limit: the tutorial)
       let winner;
       if (M.ladder) {
         let lead = null;
@@ -1788,7 +1804,11 @@ class Room {
           if (vis) break;
         }
       }
-      if (fresh) memo.set(key, now);
+      if (fresh) {
+        // a new sighting (not seen for a while): the clock for the reaction-time check starts here
+        if (!(memo.has(key) && memo.get(key) > now - 900)) { this.seenAt = this.seenAt || new Map(); this.seenAt.set(key, now); }
+        memo.set(key, now);
+      }
       if (vis) seen.add(e.id);
     }
     return seen;

@@ -58,11 +58,13 @@ export class HUD {
     if (st.bomb && st.bomb.s === 'planted' && st.phase === 'live') timerText = '💣';
     else if (st.phase === 'warmup' && !st.phaseEnd) timerText = '—';
     else timerText = Math.floor(left / 60) + ':' + String(Math.floor(left % 60)).padStart(2, '0');
+    if (st.mode === 'tutorial') timerText = '🎓';   // no clock in the tutorial
     this.set('timer', timerText);
     this.set('timer', left < 10 && st.phase === 'live' ? 'urgent' : '', 'class');
     const M = S.MODES[st.mode] || S.MODES.comp;
     let info = PHASE_LABEL[st.phase] || '';
-    if (st.phase === 'warmup') info = st.phaseEnd ? 'MAÇ BAŞLIYOR' : 'OYUNCU BEKLENİYOR';
+    if (st.mode === 'tutorial') info = 'EĞİTİM';
+    else if (st.phase === 'warmup') info = st.phaseEnd ? 'MAÇ BAŞLIYOR' : 'OYUNCU BEKLENİYOR';
     else if (M.respawn && st.phase === 'live') info = M.killLimit ? `${M.label} · ${M.killLimit} LEŞ` : `${M.label}`;
     else if (st.round && M.ot && M.maxRounds && st.round > M.maxRounds) {
       const R = M.ot.rounds, k = Math.ceil((st.round - M.maxRounds) / R);

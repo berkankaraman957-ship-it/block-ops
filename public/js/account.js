@@ -55,7 +55,8 @@ export class Account {
           location.reload();
           return;
         }
-        this.err = res && res.err === 'auth' ? 'Bu cihazdaki hesap anahtarı sunucudakiyle eşleşmiyor. Doğru hesap anahtarını aşağıdan yükle.'
+        this.err = res && res.err === 'banned' ? 'Bu hesap askıya alındı' + (res.ban && res.ban.reason ? ` (${res.ban.reason})` : '') + (res.ban && res.ban.until ? ` — bitiş: ${new Date(res.ban.until).toLocaleDateString('tr-TR')}` : '') + '.'
+          : res && res.err === 'auth' ? 'Bu cihazdaki hesap anahtarı sunucudakiyle eşleşmiyor. Doğru hesap anahtarını aşağıdan yükle.'
           : res && res.err === 'limit' ? 'Bu ağdan kısa sürede çok fazla yeni hesap açıldı. Birkaç dakika sonra sayfayı yenile — o zamana kadar misafir olarak oynayabilirsin.'
           : 'Hesap sunucusuna şu an ulaşılamıyor — maçlar yine oynanır, ilerleme bağlantı gelince kaydedilir.';
         this.render();

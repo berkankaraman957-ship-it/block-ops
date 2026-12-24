@@ -44,4 +44,19 @@ function clientIp(direct, xff) {
   for (let i = all.length - 1; i >= 0; i--) if (!trusted(all[i])) return all[i];
   return all[0] || norm(direct) || '?';
 }
-module.exports = { clientIp, trusted };
+/**
+ * The key per-network limits use: an IPv4 address as is, an IPv6 address as its /64 (one home or
+ * server usually gets a whole /64, so per-address limits could be dodged by changing the address).
+ */
+function netKey(ip) {
+  const s = norm(ip);
+  if (!s.includes(':')) return s;
+  let parts = s.split('::');
+  const head = parts[0] ? parts[0].split(':') : [];
+  const tail = parts.length > 1 && parts[1] ? parts[1].split(':') : [];
+  const full = head.concat(new Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), tail).slice(0, 8);
+  if (full.length < 4) return s;
+  parts = full.slice(0, 4).map((x) => (parseInt(x, 16) || 0).toString(16));
+  return parts.join(':') + '::/64';
+}
+module.exports = { clientIp, trusted, netKey };

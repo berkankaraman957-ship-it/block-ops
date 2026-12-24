@@ -63,6 +63,8 @@ function publicView(p) {
 // ---------------------------------------------------------------------------
 // Backends
 // ---------------------------------------------------------------------------
+const DELETED = '__silindi__';   // ban reason marking a deleted account's code as retired
+
 class SupabaseBackend {
   constructor(url, key) {
     this.base = url.replace(/\/$/, '') + '/rest/v1';
@@ -114,6 +116,10 @@ class SupabaseBackend {
     return (rows || []).map((r) => Object.assign({ at: r.created_at }, r.data));
   }
   async addReport(r) { await this.req('POST', '/reports', r, { Prefer: 'return=minimal' }); }
+  async listReports(n) { return (await this.req('GET', `/reports?select=*&order=created_at.desc&limit=${n | 0}`)) || []; }
+  async listBans() { return (await this.req('GET', '/bans?select=*')) || []; }
+  async addBan(b) { await this.req('POST', '/bans?on_conflict=player_id', b, { Prefer: 'resolution=merge-duplicates,return=minimal' }); }
+  async removeBan(code) { await this.req('DELETE', `/bans?player_id=eq.${encodeURIComponent(code)}`); }
   async remove(code) {
     await this.req('DELETE', `/matches?player_id=eq.${encodeURIComponent(code)}`);
     await this.req('DELETE', `/players?id=eq.${encodeURIComponent(code)}`);
@@ -124,7 +130,7 @@ class FileBackend {
   constructor(file) {
     this.file = file;
     this.name = 'file';
-    this.db = { players: {}, matches: {}, reports: [] };
+    this.db = { players: {}, matches: {}, reports: [], bans: {} };
     try { this.db = Object.assign(this.db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { /* new file */ }
     this.timer = null;
   }
@@ -153,6 +159,10 @@ class FileBackend {
   }
   async history(code, n) { return (this.db.matches[code] || []).slice(0, n); }
   async addReport(r) { this.db.reports.push(Object.assign({ created_at: new Date().toISOString() }, r)); if (this.db.reports.length > 2000) this.db.reports.shift(); this.flush(); }
+  async listReports(n) { return this.db.reports.slice(-n).reverse(); }
+  async listBans() { return Object.values(this.db.bans || {}); }
+  async addBan(b) { (this.db.bans || (this.db.bans = {}))[b.player_id] = Object.assign({ created_at: new Date().toISOString() }, b); this.flush(); }
+  async removeBan(code) { if (this.db.bans) delete this.db.bans[code]; this.flush(); }
   async remove(code) { delete this.db.players[code]; delete this.db.matches[code]; this.flush(); }
 }
 
@@ -191,10 +201,37 @@ class Store {
     if (this.saveTimer.unref) this.saveTimer.unref();
     console.log('[store] hesap deposu:', this.backend.name === 'supabase' ? 'Supabase' : 'yerel dosya (' + (this.problem ? 'anahtar geçersiz' : 'SUPABASE_URL / SUPABASE_SERVICE_KEY ayarlı değil') + ')');
     if (this.backend.name === 'supabase') this.selfTest();
+    this.bans = new Map();      // code -> { reason, until }
+    this.loadBans();
   }
+
+  // ---- bans (admin page) ----
+  async loadBans() {
+    try { for (const b of await this.backend.listBans()) this.bans.set(b.player_id, { reason: b.reason || '', until: b.until || null }); }
+    catch (e) { console.warn('[store] ban listesi okunamadı', e.message); }
+  }
+  /** null, or { reason, until } while the account is banned */
+  banOf(code) {
+    const b = code && this.bans.get(code);
+    if (!b) return null;
+    if (b.until && Date.parse(b.until) < Date.now()) { this.bans.delete(code); return null; }
+    return b;
+  }
+  async ban(code, reason, days) {
+    const until = days > 0 ? new Date(Date.now() + days * 86400e3).toISOString() : null;
+    const row = { player_id: String(code).slice(0, 16), reason: String(reason || '').slice(0, 120), until };
+    await this.backend.addBan(row);
+    this.bans.set(row.player_id, { reason: row.reason, until });
+    return row;
+  }
+  /** real bans only (not retired codes of deleted accounts) */
+  listBans() { return [...this.bans.entries()].filter(([, b]) => b.reason !== DELETED).map(([code, b]) => ({ code, ...b })); }
+  async unban(code) { await this.backend.removeBan(code); this.bans.delete(code); }
+  async listReports(n) { try { return await this.backend.listReports(Math.min(300, n || 100)); } catch (e) { console.warn('[store] raporlar okunamadı', e.message); return []; } }
 
   /** one cheap request at startup so a wrong key shows up in the logs immediately */
   async selfTest() {
+    this.lastDbCheck = Date.now();
     try { await this.backend.req('GET', '/players?select=id&limit=1'); console.log('[store] Supabase bağlantısı OK'); this.dbOk = true; }
     catch (e) { this.problem = 'Supabase bağlantı testi başarısız: ' + e.message; console.error('[store] ' + this.problem); this.dbOk = false; }
   }
@@ -245,6 +282,9 @@ class Store {
     code = (typeof code === 'string' ? code : '').toUpperCase();
     token = (typeof token === 'string' ? token : '');
     if (!CODE_RE.test(code) || !TOKEN_RE.test(token)) return { ok: false, err: 'bad' };
+    // a deleted account's code stays retired (else anyone could re-open it and pose as that player)
+    const b0 = this.banOf(code);
+    if (b0 && b0.reason === DELETED) return { ok: false, err: 'auth' };
     let p;
     try { p = await this.get(code); }
     catch (e) { console.warn('[store] auth yüklenemedi', e.message); return { ok: false, err: 'db' }; }
@@ -267,6 +307,9 @@ class Store {
       return { ok: true, profile: publicView(p), created: true };
     }
     if (p.token_hash !== h) return { ok: false, err: 'auth' };
+    // banned: no login at all (store, friends, parties and matches all go through here)
+    const ban = this.banOf(code);
+    if (ban) return { ok: false, err: 'banned', ban };
     if (name && name !== p.name) { p.name = name; this.touch(p); }
     return { ok: true, profile: publicView(p) };
   }
@@ -381,10 +424,19 @@ class Store {
     catch (e) { console.warn('[store] geçmiş okunamadı', e.message); return []; }
   }
 
+  /** automatic cheat suspicion: kept in memory for the admin page and written as a report */
+  flag(f) {
+    this.flags = this.flags || [];
+    this.flags.unshift(Object.assign({ at: new Date().toISOString() }, f));
+    if (this.flags.length > 300) this.flags.length = 300;
+    console.warn('[anticheat] şüpheli:', f.name, f.code || '(misafir)', f.why);
+    return this.report({ reporter: 'sistem', target: f.code || '', targetName: f.name, reason: 'Otomatik: ' + f.why, room: f.room });
+  }
+
   report(r) {
     const row = {
       reporter: String(r.reporter || '').slice(0, 64), target: String(r.target || '').slice(0, 16), target_name: String(r.targetName || '').slice(0, 24),
-      reason: String(r.reason || '').slice(0, 40), room: String(r.room || '').slice(0, 12)
+      reason: String(r.reason || '').slice(0, 120), room: String(r.room || '').slice(0, 12)
     };
     return this.backend.addReport(row).catch((e) => console.warn('[store] şikayet yazılamadı', e.message));
   }
@@ -395,6 +447,8 @@ class Store {
     if (!p || p.token_hash !== sha(token)) return { ok: false, err: 'Yetkisiz' };
     this.cache.delete(code); this.dirty.delete(code);
     try { await this.backend.remove(code); } catch { return { ok: false, err: 'Silinemedi, tekrar dene' }; }
+    try { await this.ban(code, DELETED, 0); } catch (e) { console.warn('[store] silinen kod işaretlenemedi', e.message); }
+    if (this.histCache) this.histCache.delete(code);
     return { ok: true };
   }
 

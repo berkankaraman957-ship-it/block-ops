@@ -1,0 +1,25 @@
+# Keeps the free services awake enough not to be paused:
+#  - Supabase pauses a free project after a week without database activity (all accounts would stop working)
+#  - /health runs a tiny database query at most every 6 hours, so calling it three times a day is plenty
+# Render's free web service wakes up on the request (the first call may take ~50 s).
+name: keep-alive
+on:
+  schedule:
+    - cron: '23 3,11,19 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SERVER_URL: ${{ vars.SERVER_URL || 'https://blockops-server-kz4j.onrender.com' }}
+    steps:
+      - name: Ping /health (with retries for a cold start)
+        run: |
+          for i in 1 2 3 4 5 6; do
+            body=$(curl -fsS --max-time 60 "$SERVER_URL/health") && { echo "$body"; echo "$body" | grep -q '"dbOk":false' && { echo "::error::Veritabanı bağlantısı başarısız"; exit 1; }; exit 0; }
+            echo "deneme $i başarısız, 20 sn sonra tekrar"; sleep 20
+          done
+          echo "::error::Sunucuya ulaşılamadı"; exit 1

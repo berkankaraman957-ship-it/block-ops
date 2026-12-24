@@ -952,10 +952,58 @@ test('round 4 rewards: matches against bots only pay a quarter, no win bonus', (
     const botXp = st.cached('BOTFARM1').xp;
     const r2 = makeRoom({ store: st, mode: 'duel' });
     const h = r2.addHuman(fakeSocket('hw'), 'HW'); r2.assignTeam(h, 'T'); h.acct = 'HUMWIN01';
-    const o = r2.addHuman(fakeSocket('ho'), 'HO'); r2.assignTeam(o, 'CT');
+    const o = r2.addHuman(fakeSocket('ho'), 'HO'); r2.assignTeam(o, 'CT'); o.acct = 'HUMOPP01';   // a real (account) opponent
     r2.startMatch(); h.kills = 8; h.damageDealt = 900; h.roundsWon = 8; h.mvps = 5;
     r2.endMatch('T', null);
     assert.ok(botXp * 3 < st.cached('HUMWIN01').xp, `bots ${botXp} vs humans ${st.cached('HUMWIN01').xp}`);
+    // a guest who drops in on the other side for a moment does not lift the cut
+    const r3 = makeRoom({ store: st, mode: 'duel' });
+    const f = r3.addHuman(fakeSocket('gf'), 'GF'); r3.assignTeam(f, 'T'); f.acct = 'BOTFARM1';
+    const g = r3.addHuman(fakeSocket('gg'), 'GG'); r3.assignTeam(g, 'CT');
+    r3.startMatch(); r3.removePlayer(g.id);
+    assert.ok(!r3.hasRealFoe(f, 'CT'), 'guest tab that left is no opponent');
+    return st.close();
+  });
+});
+
+test('anti-cheat statistics: an instant-reaction lock-on match is flagged, a normal one is not; bans', () => {
+  const AC = require('../server/anticheat.js');
+  const human = { id: 'h', kills: 12, headshots: 4, ac: { shots: 160, hits: 52, heads: 9, reacts: [260, 310, 240, 400, 280, 220, 350, 300, 270, 330, 290], reacted: new Set() } };
+  assert.strictEqual(AC.verdict(human), null, 'ordinary match: nothing');
+  const bot = { id: 'b', kills: 22, headshots: 20, ac: { shots: 120, hits: 110, heads: 90, reacts: [20, 35, 15, 40, 25, 30, 10, 22, 28, 18, 33], reacted: new Set() } };
+  const v = AC.verdict(bot);
+  assert.ok(v && /tepki/.test(v.why) && /kafa/.test(v.why) && /isabet/.test(v.why), JSON.stringify(v));
+  // reaction measured from the sighting minus the round trip
+  const p = { id: 'x', isBot: false, inLagCur: 60 };
+  AC.onHit(p, { id: 'v' }, 1000, 1300);
+  AC.onHit(p, { id: 'v' }, 1000, 1500);   // same sighting: counted once
+  assert.deepStrictEqual(p.ac.reacts, [240]);
+  // flags reach the store; bans
+  const st = tmpStore();
+  st.flag({ code: 'AIMBOT01', name: 'X', room: 'R', mode: 'comp', why: 'test' });
+  assert.strictEqual(st.flags[0].code, 'AIMBOT01');
+  return st.ban('AIMBOT01', 'hile', 7).then(() => {
+    assert.ok(st.banOf('AIMBOT01'));
+    assert.ok(Date.parse(st.banOf('AIMBOT01').until) > Date.now() + 6 * 86400e3);
+    return st.unban('AIMBOT01');
+  }).then(() => { assert.strictEqual(st.banOf('AIMBOT01'), null); return st.close(); });
+});
+
+test('accounts: a banned account cannot log in; a deleted code stays retired; IPv6 limits per /64', () => {
+  const { netKey } = require('../server/clientip.js');
+  assert.strictEqual(netKey('2a02:1:2:3:4::5'), netKey('2a02:1:2:3:ffff::9'));
+  assert.notStrictEqual(netKey('2a02:1:2:3::1'), netKey('2a02:1:2:4::1'));
+  assert.strictEqual(netKey('::ffff:1.2.3.4'), '1.2.3.4');
+  const st = tmpStore();
+  return st.auth('BANNED01', TOKEN, 'B').then(() => st.ban('BANNED01', 'hile', 0)).then(() => st.auth('BANNED01', TOKEN, 'B')).then((r) => {
+    assert.strictEqual(r.err, 'banned');
+    return st.auth('GONEACC1', TOKEN, 'G');
+  }).then(() => st.deleteAccount('GONEACC1', TOKEN)).then((d) => {
+    assert.ok(d.ok);
+    return st.auth('GONEACC1', 'zyxwvutsrqponmlkjihgfedcba654321', 'Taklitçi');
+  }).then((r) => {
+    assert.ok(!r.ok, 'nobody can re-open a deleted code');
+    assert.ok(!st.listBans().some((b) => b.code === 'GONEACC1'), 'retired codes are not listed as bans');
     return st.close();
   });
 });
